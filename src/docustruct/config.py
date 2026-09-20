@@ -1,0 +1,70 @@
+"""Configuración central de DocuStruct.
+
+Todos los ajustes se leen de variables de entorno con prefijo ``DS_``
+(por ejemplo ``DS_VLM_BASE_URL``) o de un fichero ``.env`` local.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Ajustes(BaseSettings):
+    """Ajustes de la aplicación (ver ``.env.example`` para la referencia completa)."""
+
+    model_config = SettingsConfigDict(env_prefix="DS_", env_file=".env", extra="ignore")
+
+    # --- API y persistencia ---------------------------------------------
+    api_url: str = "http://localhost:8040"
+    database_url: str = "sqlite:///./data/docustruct.db"
+
+    # --- Cola de trabajos (RQ) ------------------------------------------
+    redis_url: str = "redis://localhost:6380/0"
+    queue_name: str = "docustruct"
+    #: Si es True, los trabajos se ejecutan en el mismo proceso (sin Redis).
+    #: Útil para tests y demos sin infraestructura.
+    queue_inline: bool = False
+
+    # --- Almacenamiento de originales -----------------------------------
+    storage_backend: Literal["local", "minio"] = "local"
+    storage_dir: Path = Path("./data/originales")
+    s3_endpoint: str = "http://localhost:9002"
+    s3_bucket: str = "docustruct"
+    s3_access_key: str = "minioadmin"
+    s3_secret_key: str = "minioadmin"
+
+    # --- Backend VLM (API OpenAI-compatible) ----------------------------
+    #: Ollama por defecto; apunta a vLLM cambiando la URL y activando
+    #: ``vlm_usar_json_schema`` para guided_json.
+    vlm_base_url: str = "http://host.docker.internal:11434/v1"
+    vlm_api_key: str = "ollama"
+    vlm_model: str = "qwen2.5vl:3b"
+    vlm_timeout: float = 120.0
+    #: Reintentos con feedback del error de validación (además del primer intento).
+    vlm_max_reintentos: int = 2
+    #: Enviar ``response_format: json_schema`` si el backend lo soporta.
+    vlm_usar_json_schema: bool = False
+
+    # --- Confianza y revisión -------------------------------------------
+    #: Segunda pasada del VLM y acuerdo entre ambas como señal de confianza.
+    self_consistency: bool = False
+    #: Score global mínimo para auto-aprobar sin revisión humana.
+    umbral_auto_aprobacion: float = 0.85
+    #: Tolerancia del cuadre contable, en céntimos.
+    tolerancia_centimos: int = 2
+
+    # --- Preprocesado ----------------------------------------------------
+    max_lado_imagen: int = 1280
+    max_paginas_pdf: int = 5
+
+    # --- Notificaciones --------------------------------------------------
+    #: Si se define, se hace POST con el resultado al terminar cada factura.
+    webhook_url: str | None = None
+
+
+@lru_cache
+def get_settings() -> Ajustes:
+    """Devuelve los ajustes cacheados (limpiar con ``get_settings.cache_clear()`` en tests)."""
+    return Ajustes()

@@ -1,0 +1,50 @@
+{
+  "emisor": {
+    "nombre": "Hotel GVDR S.L.",
+    "nif": "U7056747D",
+    "direccion": "Urbanización de Abilio Berrocal 5 Apt. 70 , 45903 Soria"
+  },
+  "receptor": {
+    "nombre": "Gallo y asociados S.C.P",
+    "nif": "S4025425B",
+    "direccion": "Pasadizo de Felicia Benito 91 Puerta 4 , 19848 Burgos"
+  },
+  "numero_factura": "FA-2025-1323",
+  "fecha_emision": "2025-09-12",
+  "fecha_vencimiento": "2025-09-27",
+  "lineas": [
+    {
+      "descripcion": "Aceite de oliva virgen extra (5 L)",
+      "cantidad": "5",
+      "precio_unitario": "213.57",
+      "tipo_iva": "10",
+      "importe": "1067.85"
+    },
+    {
+      "descripcion": "Formación reglada (curso)",
+      "cantidad": "1",
+      "precio_unitario": "74.66",
+      "tipo_iva": "0",
+      "importe": "74.66"
+    }
+  ],
+  "desglose_iva": [
+    {
+      "tipo_iva": "10",
+      "base": "1067.85",
+      "cuota": "106.79",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    },
+    {
+      "tipo_iva": "0",
+      "base": "74.66",
+      "cuota": "0.00",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    }
+  ],
+  "total": "1249.30",
+  "moneda": "EUR",
+  "observaciones": "Factura sintética generada por DocuStruct (datos ficticios)."
+}

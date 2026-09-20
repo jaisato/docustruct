@@ -1,0 +1,304 @@
+{
+  "$defs": {
+    "DesgloseIva": {
+      "description": "Desglose por tipo de IVA: base imponible, cuota y recargo de equivalencia opcional.",
+      "properties": {
+        "tipo_iva": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Tipo de IVA en porcentaje",
+          "title": "Tipo Iva"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Base imponible sujeta a este tipo",
+          "title": "Base"
+        },
+        "cuota": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Cuota de IVA (base x tipo / 100)",
+          "title": "Cuota"
+        },
+        "tipo_recargo": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tipo de recargo de equivalencia si aplica (5.2, 1.4, 0.5)",
+          "title": "Tipo Recargo"
+        },
+        "cuota_recargo": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cuota del recargo de equivalencia si aplica",
+          "title": "Cuota Recargo"
+        }
+      },
+      "required": [
+        "tipo_iva",
+        "base",
+        "cuota"
+      ],
+      "title": "DesgloseIva",
+      "type": "object"
+    },
+    "LineaFactura": {
+      "description": "Línea de detalle de la factura (base imponible sin IVA en ``importe``).",
+      "properties": {
+        "descripcion": {
+          "description": "Concepto o descripción de la línea",
+          "title": "Descripcion",
+          "type": "string"
+        },
+        "cantidad": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "default": "1",
+          "description": "Unidades",
+          "title": "Cantidad"
+        },
+        "precio_unitario": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Precio unitario sin IVA",
+          "title": "Precio Unitario"
+        },
+        "tipo_iva": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Tipo de IVA en porcentaje (21, 10, 4 o 0)",
+          "title": "Tipo Iva"
+        },
+        "importe": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Importe de la línea sin IVA (cantidad x precio)",
+          "title": "Importe"
+        }
+      },
+      "required": [
+        "descripcion",
+        "precio_unitario",
+        "tipo_iva",
+        "importe"
+      ],
+      "title": "LineaFactura",
+      "type": "object"
+    },
+    "Parte": {
+      "description": "Una de las partes de la factura (emisor o receptor).",
+      "properties": {
+        "nombre": {
+          "description": "Razón social o nombre completo",
+          "title": "Nombre",
+          "type": "string"
+        },
+        "nif": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "NIF/CIF/NIE tal y como aparece, sin espacios ni guiones (p. ej. B63272603)",
+          "title": "Nif"
+        },
+        "direccion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Dirección postal completa",
+          "title": "Direccion"
+        }
+      },
+      "required": [
+        "nombre"
+      ],
+      "title": "Parte",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/jairosarabia/docustruct/schemas/factura.schema.json",
+  "description": "Factura española completa extraída de un PDF o imagen.",
+  "properties": {
+    "emisor": {
+      "$ref": "#/$defs/Parte",
+      "description": "Quien emite la factura"
+    },
+    "receptor": {
+      "$ref": "#/$defs/Parte",
+      "description": "Cliente o destinatario"
+    },
+    "numero_factura": {
+      "description": "Número o serie de la factura tal y como aparece",
+      "title": "Numero Factura",
+      "type": "string"
+    },
+    "fecha_emision": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Fecha de emisión (ISO)",
+      "title": "Fecha Emision"
+    },
+    "fecha_vencimiento": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Fecha de vencimiento (ISO)",
+      "title": "Fecha Vencimiento"
+    },
+    "lineas": {
+      "description": "Líneas de detalle",
+      "items": {
+        "$ref": "#/$defs/LineaFactura"
+      },
+      "title": "Lineas",
+      "type": "array"
+    },
+    "desglose_iva": {
+      "description": "Bases y cuotas por cada tipo de IVA presente",
+      "items": {
+        "$ref": "#/$defs/DesgloseIva"
+      },
+      "title": "Desglose Iva",
+      "type": "array"
+    },
+    "total": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "type": "string"
+        }
+      ],
+      "description": "Importe total de la factura (bases + cuotas + recargos)",
+      "title": "Total"
+    },
+    "moneda": {
+      "default": "EUR",
+      "description": "Moneda (código ISO 4217)",
+      "title": "Moneda",
+      "type": "string"
+    },
+    "observaciones": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Notas o menciones legales",
+      "title": "Observaciones"
+    }
+  },
+  "required": [
+    "emisor",
+    "receptor",
+    "numero_factura",
+    "total"
+  ],
+  "title": "FacturaExtraida",
+  "type": "object",
+  "version": "1.0.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

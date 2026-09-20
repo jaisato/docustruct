@@ -1,0 +1,275 @@
+# DocuStruct — Document Intelligence multimodal para facturas españolas
+
+[![ci](https://github.com/jairosarabia/docustruct/actions/workflows/ci.yml/badge.svg)](https://github.com/jairosarabia/docustruct/actions/workflows/ci.yml)
+[![eval](https://github.com/jairosarabia/docustruct/actions/workflows/eval.yml/badge.svg)](https://github.com/jairosarabia/docustruct/actions/workflows/eval.yml)
+[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-green.svg)](LICENSE)
+[![Demo HF Space](https://img.shields.io/badge/%F0%9F%A4%97%20Space-Jaisato%2Fdocustruct--demo-yellow)](https://huggingface.co/spaces/Jaisato/docustruct-demo)
+
+## ¿Qué es?
+
+**API de extracción estructurada de facturas españolas con VLM local y mejora
+continua.** Un PDF o imagen entra por la API; un VLM (Qwen2.5-VL-3B vía
+Ollama/vLLM, API OpenAI-compatible) lo convierte en JSON conforme a un esquema
+Pydantic versionado; una capa de **validación determinista** comprueba lo que
+un modelo no puede garantizar (checksum real de NIF/CIF/NIE, cuadre de
+líneas→bases→cuotas→total con tolerancia en céntimos); un **score de confianza
+por campo** decide entre auto-aprobación y **cola de revisión humana**
+(UI Gradio); y cada corrección humana se guarda como diff campo a campo para
+alimentar el **data flywheel** (dataset → LoRA del VLM → mejora medida).
+
+```mermaid
+flowchart LR
+  IN[POST /invoices<br/>PDF o imagen] --> ST[(Original<br/>FS local o MinIO)]
+  IN --> Q[(Cola RQ / Redis)]
+  Q --> PRE[Preproceso<br/>pypdfium2 · lado mayor 1280px]
+  PRE --> VLM[VLM local Qwen2.5-VL-3B<br/>API OpenAI-compatible<br/>JSON Schema + reintentos con feedback]
+  PRE -.fallback TODO.-> OCR[pytesseract + LLM texto]
+  VLM --> VAL[Validación determinista<br/>NIF/CIF/NIE checksum<br/>cuadre IVA 21/10/4/0]
+  VAL --> CONF[Confianza por campo<br/>reglas + self-consistency]
+  CONF -->|auto_approve| DB[(PostgreSQL<br/>invoices · extractions)]
+  CONF -->|review| REV[UI Gradio<br/>imagen + JSON editable]
+  REV -->|aprobar/corregir| DB
+  REV --> CORR[(corrections<br/>diff campo a campo)]
+  CORR -.dataset LoRA TODO.-> VLM
+  DB --> HOOK[Webhook opcional]
+  GOLD[evals/golden<br/>5 facturas sintéticas] -.eval F1 por campo<br/>gate CI.-> VLM
+```
+
+## Arquitectura y decisiones
+
+| Pieza | Elección | Por qué |
+|---|---|---|
+| Extracción | **VLM-first** con salida guiada por esquema + parseo robusto con reintentos | Las facturas son *layout*: el VLM ve tablas que un OCR aplana. [ADR-0001](docs/adr/0001-vlm-guided-json-vs-ocr-llm.md) |
+| Backend VLM | API **OpenAI-compatible** (Ollama `qwen2.5vl:3b` en dev; vLLM con `guided_json` en prod) | Mismo cliente, distinta URL; `DS_VLM_USAR_JSON_SCHEMA=true` activa `response_format: json_schema` |
+| Confianza | **Reglas deterministas + self-consistency** (2 pasadas), sin logprobs | Reproducible, explicable, agnóstica del backend. [ADR-0002](docs/adr/0002-confianza-self-consistency-reglas.md) |
+| HITL | Cola `needs_review` + UI Gradio + diffs en tabla `corrections` | Solo se revisa lo dudoso; la revisión produce dataset. [ADR-0003](docs/adr/0003-data-flywheel.md) |
+| Validación | Algoritmos **reales** de DNI/NIE/CIF (módulo 23, suma pares/impares) y cuadre contable `Decimal` | Un checksum no alucina: es la red de seguridad bajo el modelo |
+| Datos | Generador **sintético** de facturas españolas (Faker es_ES + NIF/CIF válidos por construcción, IVAs mixtos, cuadre exacto) | Arranque en frío sin datos reales y golden set versionado |
+| Infra | FastAPI + RQ/Redis + SQLAlchemy (SQLite→PostgreSQL) + MinIO opcional, todo Compose | El mismo código en portátil y VPS |
+
+Rutas del backend VLM documentadas:
+
+- **Ollama (por defecto)**: `DS_VLM_BASE_URL=http://host.docker.internal:11434/v1`,
+  `ollama pull qwen2.5vl:3b`. Estructura garantizada por prompt + reintentos
+  (y *structured outputs* de Ollama si activas el flag).
+- **vLLM (producción GPU)**: `vllm serve Qwen/Qwen2.5-VL-3B-Instruct-AWQ
+  --max-model-len 8192`, `DS_VLM_BASE_URL=http://localhost:8000/v1` y
+  `DS_VLM_USAR_JSON_SCHEMA=true` → el servidor fuerza el JSON contra el
+  esquema (`guided_json` con outlines/xgrammar).
+
+## Requisitos
+
+- Python **3.12**
+- Docker + Docker Compose (stack completo) — en WSL2 con
+  `nvidia-container-toolkit` si quieres el perfil `gpu`
+- Para extraer de verdad: **Ollama** con `qwen2.5vl:3b` (~3,2 GB) u otro
+  backend OpenAI-compatible con visión. GPU de 8 GB sobrada; también corre en
+  CPU (lento)
+- Los tests, el generador sintético y la evaluación **no necesitan GPU ni red**
+
+## Puesta en marcha local paso a paso
+
+```bash
+# 1) Clonar y preparar entorno
+git clone https://github.com/jairosarabia/docustruct && cd docustruct
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,ui]"
+cp .env.example .env
+
+# 2) Backend VLM (en el host)
+ollama pull qwen2.5vl:3b        # una vez
+
+# 3) Opción A — todo en Docker (api 8040, worker, redis 6380, postgres 5435,
+#    minio 9002/9003, review-ui 7861; Ollama del host vía host-gateway)
+make up
+# con Ollama en contenedor GPU:  make up-gpu  y  DS_VLM_BASE_URL=http://ollama:11434/v1
+
+# 3') Opción B — sin Docker (SQLite + cola inline, ideal para probar)
+DS_QUEUE_INLINE=true uvicorn docustruct.api.app:app --port 8040
+# en otra terminal:
+DS_API_URL=http://localhost:8040 docustruct-review   # UI en :7861
+
+# 4) Comprobación
+curl -s localhost:8040/health
+```
+
+## Cómo probarlo
+
+**Tests automatizados** (sin VLM, sin red, sin GPU):
+
+```bash
+make test    # pytest: NIF/CIF exhaustivo, cuadres, generador, F1, parser, confianza, API
+make lint    # ruff
+```
+
+**Flujo manual completo** (generar sintéticas → extraer → revisar):
+
+```bash
+# 1) Generar 20 facturas sintéticas (PDF + JSON ground truth)
+make synth                      # data/synth/factura_0001.{pdf,json} ...
+
+# 2) Subir una a la API (con el stack levantado)
+curl -s -F "file=@data/synth/factura_0001.pdf;type=application/pdf" \
+     localhost:8040/invoices | tee /tmp/resp.json
+ID=$(python -c "import json;print(json.load(open('/tmp/resp.json'))['id'])")
+
+# 3) Consultar resultado, validación y confianza
+curl -s localhost:8040/invoices/$ID | python -m json.tool
+curl -s "localhost:8040/invoices?estado=needs_review" | python -m json.tool
+
+# 4) Revisar lo dudoso en la UI (http://localhost:7861): cargar el id,
+#    editar el JSON y "Guardar corrección" (el diff queda en `corrections`),
+#    o aprobar vía API:
+curl -s -X POST localhost:8040/invoices/$ID/review \
+     -H 'Content-Type: application/json' -d '{"aprobar": true}'
+```
+
+## Configuración
+
+Variables de entorno con prefijo `DS_` (referencia completa en
+[.env.example](.env.example)):
+
+| Variable | Por defecto | Descripción |
+|---|---|---|
+| `DS_VLM_BASE_URL` | `http://host.docker.internal:11434/v1` | Endpoint OpenAI-compatible del VLM |
+| `DS_VLM_MODEL` | `qwen2.5vl:3b` | Modelo multimodal |
+| `DS_VLM_USAR_JSON_SCHEMA` | `false` | Enviar `response_format: json_schema` (vLLM/Ollama modernos) |
+| `DS_VLM_MAX_REINTENTOS` | `2` | Reintentos con feedback del error de validación |
+| `DS_SELF_CONSISTENCY` | `false` | Segunda pasada y acuerdo como señal de confianza |
+| `DS_UMBRAL_AUTO_APROBACION` | `0.85` | Score global mínimo para auto-aprobar |
+| `DS_TOLERANCIA_CENTIMOS` | `2` | Tolerancia del cuadre contable |
+| `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |
+| `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
+| `DS_STORAGE_BACKEND` | `local` | `local` o `minio` (extra `[s3]`) |
+| `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
+| `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
+
+El esquema de la factura está versionado en
+[`schemas/factura.schema.json`](schemas/factura.schema.json)
+(`SCHEMA_VERSION`, regenerable con `make schema`).
+
+## Evaluación (F1 por campo)
+
+El evaluador `docustruct-eval` compara predicciones contra gold JSONs:
+campos escalares normalizados (fechas ISO/españolas, NIF, importes `Decimal`)
+y **matching de líneas por (descripción, importe)**; reporta
+precisión/recall/F1 por campo, micro y macro, en tabla markdown, y **falla con
+código 2 si el micro-F1 no llega al umbral** (gate de CI).
+
+```bash
+# Sanidad del harness (sin modelo): predicción = gold => F1 = 1.0
+make eval-selfcheck
+
+# Evaluación real con el VLM (requiere Ollama):
+make extract-golden   # escribe data/preds/*.json con el VLM
+make eval             # tabla F1 + gate micro-F1 >= 0.85
+```
+
+Salida (self-check sobre `evals/golden`, 5 documentos):
+
+| Campo | Precisión | Recall | F1 |
+|---|---:|---:|---:|
+| emisor.nif / receptor.nif | 1.000 | 1.000 | 1.000 |
+| lineas (+ cantidad/precio/tipo) | 1.000 | 1.000 | 1.000 |
+| total / fechas / numero_factura | 1.000 | 1.000 | 1.000 |
+| **micro** | **1.000** | **1.000** | **1.000** |
+
+El golden set del repo son 5 facturas sintéticas deterministas
+(`make golden` las regenera con semilla fija). TODO(jairo): ampliarlo a ~150
+documentos reales anonimizados + subconjuntos de FATURA/SROIE/CORD.
+
+## Despliegue a producción
+
+**VPS (Hetzner/OVH, sin GPU):** el stack Compose completo se despliega tal
+cual; la inferencia se resuelve apuntando `DS_VLM_BASE_URL` a (a) un vLLM/Ollama
+en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
+(b) un proveedor API con visión OpenAI-compatible. `deploy-vps.yml` hace
+`docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
+`/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
+exponerla.
+
+**Hugging Face Space (demo pública):** `deploy-hf.yml` sincroniza `space/` con
+el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set
+precargados y, si defines `DS_API_URL` en los Secrets del Space, extracción en
+vivo contra tu API externa.
+
+Secrets necesarios en GitHub:
+
+| Secret | Workflow | Uso |
+|---|---|---|
+| `VPS_HOST` | deploy-vps | IP/dominio del VPS |
+| `VPS_USER` | deploy-vps | Usuario SSH con acceso a `/opt/docustruct` |
+| `VPS_SSH_KEY` | deploy-vps | Clave privada SSH (deploy key) |
+| `HF_TOKEN` | deploy-hf | Token *write* de Hugging Face (cuenta Jaisato) |
+| `GITHUB_TOKEN` | docker | Automático; push a GHCR |
+
+Y en el Space (opcionales): `DS_API_URL`, `DS_API_TOKEN`.
+
+## CI/CD
+
+| Workflow | Disparador | Qué hace |
+|---|---|---|
+| [`ci.yml`](.github/workflows/ci.yml) | push/PR | ruff + pytest + sanidad del evaluador (F1=1.0 con pred=gold) |
+| [`eval.yml`](.github/workflows/eval.yml) | manual + nightly | En runner **self-hosted GPU**: extrae `evals/golden` con Ollama real y aplica el gate micro-F1 ≥ 0.85 |
+| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` | buildx → GHCR `ghcr.io/jairosarabia/docustruct` |
+| [`deploy-vps.yml`](.github/workflows/deploy-vps.yml) | tras docker OK | SSH al VPS, `compose pull && up -d`, smoke test `/health` |
+| [`deploy-hf.yml`](.github/workflows/deploy-hf.yml) | tag `v*` | Sube `space/` + ejemplos al Space de HF |
+
+Alta del runner self-hosted (WSL2 + GPU): GitHub → Settings → Actions →
+Runners → New self-hosted runner, etiquetas `self-hosted, gpu`, con Ollama
+instalado y `qwen2.5vl:3b` descargado.
+
+## Puntos de extensión
+
+Todos marcados en el código con `TODO(jairo)`:
+
+- **LoRA del VLM** con las correcciones humanas (`training/lora_vlm.py`,
+  esqueleto Unsloth vision documentado) y evaluación before/after.
+- **Self-consistency n>2** y logprobs por campo cuando el backend los exponga.
+- **Deskew/rotación** en el preproceso (facturas escaneadas torcidas).
+- **Clasificador de tipo de documento** (`preprocess/classifier.py`) para
+  enrutar tickets/nóminas/formularios a otros esquemas.
+- **Sintéticas "bonitas"** con plantillas HTML + weasyprint (diversidad visual).
+- **Intake por email** (IMAP con adjuntos) y carpeta vigilada.
+- **Exports contables** (CSV/FacturaE) y webhooks firmados.
+- **OCR fallback funcional** (`extract/ocr_fallback.py`).
+
+## Estructura
+
+```text
+docustruct/
+├── compose.yaml                  # api 8040 · worker · redis 6380 · postgres 5435 · minio 9002/9003 · review-ui 7861 · [gpu] ollama
+├── Dockerfile                    # multi-stage, usuario no root
+├── Makefile                      # up/down/test/lint/synth/eval/demo/schema
+├── schemas/factura.schema.json   # JSON Schema versionado (generado)
+├── src/docustruct/
+│   ├── schemas/                  # factura.py (Pydantic + esquema para VLM), export.py
+│   ├── validate/                 # nif.py (DNI/NIE/CIF reales), totals.py, rules.py
+│   ├── extract/                  # vlm.py, parsing.py, confidence.py, ocr_fallback.py
+│   ├── preprocess/               # pdf.py (pypdfium2), images.py, classifier.py (stub)
+│   ├── intake/                   # storage.py, queue.py (RQ), jobs.py, webhooks.py
+│   ├── api/                      # app.py (FastAPI), diff.py
+│   ├── db/                       # models.py (invoices/extractions/corrections)
+│   ├── review/                   # app.py (UI Gradio de revisión)
+│   ├── synth/                    # generator.py (Faker es_ES), render.py (fpdf2)
+│   ├── training/                 # eval_field_f1.py (funcional), lora_vlm.py (esqueleto)
+│   └── prompts/extract_factura.md
+├── evals/golden/                 # 5 facturas sintéticas (pdf+json) — golden set inicial
+├── scripts/extraer_golden.py     # golden -> predicciones con el VLM real
+├── space/                        # demo Gradio para HF Spaces
+├── tests/                        # 40+ tests sin red/GPU
+├── docs/adr/                     # 0001 VLM vs OCR · 0002 confianza · 0003 flywheel
+└── .github/workflows/            # ci · eval · docker · deploy-vps · deploy-hf
+```
+
+## Licencia
+
+[MIT](LICENSE) © 2026 Jairo Sarabia
+
+### Nombres de archivo y almacenamiento
+
+La subida conserva únicamente el nombre final del archivo, tanto si el cliente
+envía una ruta POSIX como Windows. Se rechazan nombres vacíos o especiales.
+El almacenamiento local comprueba que las claves resueltas permanezcan dentro de
+`DS_STORAGE_DIR`, incluidos enlaces simbólicos, tanto al guardar como al leer.
+Los archivos normales mantienen sus claves `invoice_id/nombre`.

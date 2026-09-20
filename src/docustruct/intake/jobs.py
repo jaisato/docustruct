@@ -1,0 +1,86 @@
+"""Job de procesamiento de una factura (ejecutado por el worker RQ o inline).
+
+Pipeline completo: leer original -> preprocesar (PDF/imagen -> imágenes) ->
+extraer con VLM (1 o 2 pasadas) -> validar reglas -> puntuar confianza ->
+persistir extracción -> decidir estado (auto_approved / needs_review) ->
+notificar webhook.
+"""
+
+import logging
+
+from docustruct.config import get_settings
+from docustruct.db import base as db_base
+from docustruct.db import models
+from docustruct.extract import confidence
+from docustruct.extract.vlm import ClienteVLM  # nombre a nivel de módulo: parcheable en tests
+from docustruct.intake import storage
+from docustruct.intake.webhooks import notificar_webhook
+from docustruct.preprocess import documento_a_imagenes, imagen_a_base64_png
+from docustruct.validate import rules
+
+logger = logging.getLogger(__name__)
+
+
+def procesar_factura(invoice_id: str) -> str:
+    """Procesa la factura indicada y devuelve el estado final."""
+    ajustes = get_settings()
+    db_base.init_db()
+
+    with db_base.crear_sesion() as sesion:
+        factura_db = sesion.get(models.Invoice, invoice_id)
+        if factura_db is None:
+            raise ValueError(f"Factura desconocida: {invoice_id}")
+        factura_db.status = models.PROCESSING
+        sesion.commit()
+
+        try:
+            datos = storage.leer_original(factura_db.storage_key)
+            imagenes = documento_a_imagenes(datos, factura_db.filename)
+            imagenes_b64 = [imagen_a_base64_png(imagen) for imagen in imagenes]
+
+            cliente = ClienteVLM()
+            resultado = cliente.extraer(imagenes_b64)
+            segunda = cliente.extraer(imagenes_b64).factura if ajustes.self_consistency else None
+
+            informe = rules.evaluar(resultado.factura)
+            conf = confidence.puntuar(resultado.factura, informe, segunda_pasada=segunda)
+
+            extraccion = models.Extraction(
+                invoice_id=factura_db.id,
+                origen="vlm",
+                modelo=resultado.modelo,
+                intentos=resultado.intentos,
+                respuestas_crudas=resultado.respuestas_crudas,
+                factura=resultado.factura.model_dump(mode="json"),
+                validacion=informe.model_dump(mode="json"),
+                confianza=conf.model_dump(mode="json"),
+            )
+            sesion.add(extraccion)
+            estado = (
+                models.AUTO_APPROVED
+                if conf.decision == "auto_approve"
+                else models.NEEDS_REVIEW
+            )
+            factura_db.status = estado
+            factura_db.error = None
+            sesion.commit()
+
+            notificar_webhook(
+                {
+                    "invoice_id": factura_db.id,
+                    "estado": estado,
+                    "confianza_global": conf.global_score,
+                    "factura": extraccion.factura,
+                }
+            )
+            return estado
+
+        except Exception as excepcion:  # noqa: BLE001 - el job registra cualquier fallo
+            logger.exception("Fallo procesando la factura %s", invoice_id)
+            factura_db.status = models.FAILED
+            factura_db.error = str(excepcion)[:2000]
+            sesion.commit()
+            notificar_webhook(
+                {"invoice_id": factura_db.id, "estado": models.FAILED, "error": factura_db.error}
+            )
+            return models.FAILED

@@ -1,0 +1,44 @@
+# Evaluación real del golden set con el VLM local (Ollama) en runner self-hosted con GPU.
+# Gate: micro-F1 >= 0.85. Se lanza a mano (workflow_dispatch) y cada noche.
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      umbral:
+        description: "micro-F1 mínimo para pasar"
+        default: "0.85"
+  schedule:
+    - cron: "0 3 * * *" # nightly 03:00 UTC
+
+jobs:
+  golden-eval:
+    # Runner propio con GPU (WSL2 + Ollama con qwen2.5vl:3b ya servido).
+    # Ver README > CI/CD para el alta del runner.
+    runs-on: [self-hosted, gpu]
+    env:
+      DS_VLM_BASE_URL: http://localhost:11434/v1
+      DS_VLM_MODEL: qwen2.5vl:3b
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar proyecto
+        run: pip install --user -e .
+      - name: Asegurar modelo en Ollama
+        run: ollama pull qwen2.5vl:3b
+      - name: Extraer golden set con el VLM
+        run: python scripts/extraer_golden.py --golden evals/golden --out data/preds
+      - name: Evaluar F1 por campo (quality gate)
+        run: |
+          python -m docustruct.training.eval_field_f1 \
+            --gold evals/golden --pred data/preds \
+            --umbral "${{ github.event.inputs.umbral || '0.85' }}" \
+            --salida data/informe_eval.md
+      - name: Publicar informe como resumen
+        if: always()
+        run: cat data/informe_eval.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: informe-eval
+          path: data/informe_eval.md
+          if-no-files-found: ignore

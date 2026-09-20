@@ -1,0 +1,71 @@
+{
+  "emisor": {
+    "nombre": "Consultoría del Norte S.L.",
+    "nif": "S6679821F",
+    "direccion": "Cañada de Carlota Valls 76 Apt. 44 , 01607 Burgos"
+  },
+  "receptor": {
+    "nombre": "Nieves Yáñez Tovar S.Com.",
+    "nif": "B70458625",
+    "direccion": "Cuesta de Adelaida Vidal 96, 44509 Girona"
+  },
+  "numero_factura": "INV-2025-8405",
+  "fecha_emision": "2025-09-21",
+  "fecha_vencimiento": "2025-11-20",
+  "lineas": [
+    {
+      "descripcion": "Desarrollo de software a medida",
+      "cantidad": "4",
+      "precio_unitario": "31.21",
+      "tipo_iva": "21",
+      "importe": "124.84"
+    },
+    {
+      "descripcion": "Transporte de viajeros (trayecto)",
+      "cantidad": "4",
+      "precio_unitario": "193.42",
+      "tipo_iva": "10",
+      "importe": "773.68"
+    },
+    {
+      "descripcion": "Formación reglada (curso)",
+      "cantidad": "5",
+      "precio_unitario": "164.83",
+      "tipo_iva": "0",
+      "importe": "824.15"
+    },
+    {
+      "descripcion": "Servicio de mensajería",
+      "cantidad": "1",
+      "precio_unitario": "140.9",
+      "tipo_iva": "21",
+      "importe": "140.90"
+    }
+  ],
+  "desglose_iva": [
+    {
+      "tipo_iva": "21",
+      "base": "265.74",
+      "cuota": "55.81",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    },
+    {
+      "tipo_iva": "10",
+      "base": "773.68",
+      "cuota": "77.37",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    },
+    {
+      "tipo_iva": "0",
+      "base": "824.15",
+      "cuota": "0.00",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    }
+  ],
+  "total": "1996.75",
+  "moneda": "EUR",
+  "observaciones": "Factura sintética generada por DocuStruct (datos ficticios)."
+}

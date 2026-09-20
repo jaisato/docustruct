@@ -1,0 +1,64 @@
+{
+  "emisor": {
+    "nombre": "Banca Privada Peinado y asociados S.Coop.",
+    "nif": "U1280435G",
+    "direccion": "Camino de Casandra Valentín 7, 34184 La Coruña"
+  },
+  "receptor": {
+    "nombre": "Dora Rivera",
+    "nif": "39601278Q",
+    "direccion": "Camino Jacobo Castelló 9 Puerta 1 , 48009 Lugo"
+  },
+  "numero_factura": "INV-2026-2309",
+  "fecha_emision": "2026-06-16",
+  "fecha_vencimiento": "2026-08-15",
+  "lineas": [
+    {
+      "descripcion": "Licencia anual de software",
+      "cantidad": "4",
+      "precio_unitario": "224.12",
+      "tipo_iva": "21",
+      "importe": "896.48"
+    },
+    {
+      "descripcion": "Libro técnico impreso",
+      "cantidad": "3",
+      "precio_unitario": "70.38",
+      "tipo_iva": "4",
+      "importe": "211.14"
+    },
+    {
+      "descripcion": "Desarrollo de software a medida",
+      "cantidad": "4",
+      "precio_unitario": "83.91",
+      "tipo_iva": "21",
+      "importe": "335.64"
+    },
+    {
+      "descripcion": "Leche entera (pack 6 L)",
+      "cantidad": "3",
+      "precio_unitario": "118.36",
+      "tipo_iva": "4",
+      "importe": "355.08"
+    }
+  ],
+  "desglose_iva": [
+    {
+      "tipo_iva": "21",
+      "base": "1232.12",
+      "cuota": "258.75",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    },
+    {
+      "tipo_iva": "4",
+      "base": "566.22",
+      "cuota": "22.65",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    }
+  ],
+  "total": "2079.74",
+  "moneda": "EUR",
+  "observaciones": "Factura sintética generada por DocuStruct (datos ficticios)."
+}

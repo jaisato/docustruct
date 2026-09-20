@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Datos locales (se regeneran con `make synth`); evals/golden/ SI se versiona
+data/
+*.db
+*.sqlite3
+
+# Entorno
+.env
+
+# SO / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

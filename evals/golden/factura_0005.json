@@ -1,0 +1,71 @@
+{
+  "emisor": {
+    "nombre": "Nicanor Palau-Cortes",
+    "nif": "Z7687780N",
+    "direccion": "Camino de Consuelo Téllez 48, 31997 Pontevedra"
+  },
+  "receptor": {
+    "nombre": "Compañía Rios & Asociados S.L.N.E",
+    "nif": "S6038721D",
+    "direccion": "C. de Nuria Comas 136 Apt. 61 , 04366 Segovia"
+  },
+  "numero_factura": "F-2026-4262",
+  "fecha_emision": "2026-02-16",
+  "fecha_vencimiento": "2026-04-17",
+  "lineas": [
+    {
+      "descripcion": "Servicio sanitario exento",
+      "cantidad": "5",
+      "precio_unitario": "230.32",
+      "tipo_iva": "0",
+      "importe": "1151.60"
+    },
+    {
+      "descripcion": "Pan artesano (lote)",
+      "cantidad": "4",
+      "precio_unitario": "133.21",
+      "tipo_iva": "4",
+      "importe": "532.84"
+    },
+    {
+      "descripcion": "Agua mineral embotellada (caja)",
+      "cantidad": "4",
+      "precio_unitario": "67.86",
+      "tipo_iva": "10",
+      "importe": "271.44"
+    },
+    {
+      "descripcion": "Menú de empresa (comedor)",
+      "cantidad": "3",
+      "precio_unitario": "89.65",
+      "tipo_iva": "10",
+      "importe": "268.95"
+    }
+  ],
+  "desglose_iva": [
+    {
+      "tipo_iva": "10",
+      "base": "540.39",
+      "cuota": "54.04",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    },
+    {
+      "tipo_iva": "4",
+      "base": "532.84",
+      "cuota": "21.31",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    },
+    {
+      "tipo_iva": "0",
+      "base": "1151.60",
+      "cuota": "0.00",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    }
+  ],
+  "total": "2300.18",
+  "moneda": "EUR",
+  "observaciones": "Factura sintética generada por DocuStruct (datos ficticios)."
+}

@@ -1,0 +1,131 @@
+"""UI Gradio de revisión humana.
+
+Muestra la cola de facturas en ``needs_review``, la imagen del documento junto
+al JSON extraído editable, y botones para aprobar o corregir (ambos llaman a
+la API, que registra el diff campo a campo en ``corrections``).
+
+Arranque: ``docustruct-review`` (o ``python -m docustruct.review.app``).
+Requiere el extra ``[ui]`` (``pip install 'docustruct[ui]'``) y la API en
+marcha (``DS_API_URL``).
+"""
+
+import json
+
+import httpx
+
+from docustruct.config import get_settings
+
+
+def _api() -> httpx.Client:
+    return httpx.Client(base_url=get_settings().api_url.rstrip("/"), timeout=30.0)
+
+
+def listar_pendientes() -> list[list[str]]:
+    """Filas [id, fichero, confianza global] de la cola de revisión."""
+    with _api() as api:
+        respuesta = api.get("/invoices", params={"estado": "needs_review", "limit": 100})
+        respuesta.raise_for_status()
+        filas = []
+        for item in respuesta.json()["items"]:
+            detalle = api.get(f"/invoices/{item['id']}").json()
+            confianza = (detalle.get("extraccion") or {}).get("confianza") or {}
+            filas.append([item["id"], item["filename"], str(confianza.get("global_score", "-"))])
+        return filas
+
+
+def cargar_factura(invoice_id: str):
+    """Devuelve (imagen 1.ª página, JSON editable, resumen de validación)."""
+    invoice_id = (invoice_id or "").strip()
+    if not invoice_id:
+        return None, "", "Introduce un id de factura"
+    with _api() as api:
+        detalle = api.get(f"/invoices/{invoice_id}")
+        if detalle.status_code == 404:
+            return None, "", "Factura no encontrada"
+        detalle.raise_for_status()
+        datos = detalle.json()
+
+        imagen = None
+        fichero = api.get(f"/invoices/{invoice_id}/file")
+        if fichero.status_code == 200:
+            from docustruct.preprocess import documento_a_imagenes  # import tardío
+
+            paginas = documento_a_imagenes(fichero.content, datos["filename"])
+            imagen = paginas[0] if paginas else None
+
+    extraccion = datos.get("extraccion") or {}
+    factura_json = json.dumps(extraccion.get("factura") or {}, indent=2, ensure_ascii=False)
+    validacion = extraccion.get("validacion") or {}
+    resumen = (
+        f"Estado: {datos['estado']} | score reglas: {validacion.get('score', '-')} | "
+        f"errores: {len(validacion.get('errores', []))} | "
+        f"warnings: {len(validacion.get('warnings', []))}"
+    )
+    return imagen, factura_json, resumen
+
+
+def _enviar_revision(invoice_id: str, cuerpo: dict) -> str:
+    with _api() as api:
+        respuesta = api.post(f"/invoices/{invoice_id.strip()}/review", json=cuerpo)
+        if respuesta.status_code >= 400:
+            return f"Error {respuesta.status_code}: {respuesta.text}"
+        datos = respuesta.json()
+        return f"OK: estado {datos['estado']} ({datos['correcciones']} correcciones registradas)"
+
+
+def aprobar(invoice_id: str) -> str:
+    """Aprueba la extracción tal cual (sin correcciones)."""
+    return _enviar_revision(invoice_id, {"aprobar": True})
+
+
+def corregir(invoice_id: str, factura_json: str) -> str:
+    """Envía la factura editada; la API calcula y guarda el diff."""
+    try:
+        factura = json.loads(factura_json)
+    except json.JSONDecodeError as excepcion:
+        return f"JSON no válido: {excepcion}"
+    return _enviar_revision(invoice_id, {"factura": factura})
+
+
+def construir_demo():
+    """Construye la interfaz Gradio (import perezoso del extra [ui])."""
+    try:
+        import gradio as gr  # noqa: PLC0415 - import perezoso intencionado
+    except ImportError as excepcion:  # pragma: no cover - depende del extra [ui]
+        raise ImportError(
+            "gradio no está instalado. Instala el extra: pip install 'docustruct[ui]'"
+        ) from excepcion
+
+    with gr.Blocks(title="DocuStruct — Revisión humana") as demo:
+        gr.Markdown("# DocuStruct — Cola de revisión humana")
+        with gr.Row():
+            boton_refrescar = gr.Button("Refrescar pendientes")
+        tabla = gr.Dataframe(
+            headers=["id", "fichero", "confianza"], interactive=False, label="Pendientes"
+        )
+        with gr.Row():
+            campo_id = gr.Textbox(label="Id de factura", placeholder="pega aquí el id")
+            boton_cargar = gr.Button("Cargar")
+        resumen = gr.Markdown()
+        with gr.Row():
+            imagen = gr.Image(label="Documento", type="pil")
+            editor = gr.Code(label="Factura extraída (editable)", language="json")
+        with gr.Row():
+            boton_aprobar = gr.Button("Aprobar tal cual", variant="secondary")
+            boton_corregir = gr.Button("Guardar corrección", variant="primary")
+        estado = gr.Markdown()
+
+        boton_refrescar.click(listar_pendientes, outputs=tabla)
+        boton_cargar.click(cargar_factura, inputs=campo_id, outputs=[imagen, editor, resumen])
+        boton_aprobar.click(aprobar, inputs=campo_id, outputs=estado)
+        boton_corregir.click(corregir, inputs=[campo_id, editor], outputs=estado)
+    return demo
+
+
+def main() -> None:
+    """Lanza la UI en el puerto 7861."""
+    construir_demo().launch(server_name="0.0.0.0", server_port=7861)
+
+
+if __name__ == "__main__":
+    main()

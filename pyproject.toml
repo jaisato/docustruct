@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "docustruct"
+version = "0.1.0"
+description = "Extracción estructurada de facturas españolas con VLM local, validación determinista y revisión humana"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Jairo Sarabia", email = "jairosarabia@gmail.com" }]
+keywords = ["document-intelligence", "vlm", "facturas", "idp", "multimodal"]
+dependencies = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.2",
+    "sqlalchemy>=2.0.30",
+    "rq>=1.16",
+    "redis>=5.0",
+    "jinja2>=3.1",
+    "fpdf2>=2.7.9",
+    "faker>=25.0",
+    "pypdfium2>=4.30",
+    "pillow>=10.3",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+# Desarrollo: tests + lint. respx mockea httpx (cliente VLM) sin red.
+dev = ["pytest>=8.2", "respx>=0.21", "ruff>=0.4.8"]
+# OCR de respaldo (import perezoso: solo se carga si se usa el fallback).
+ocr = ["pytesseract>=0.3.10"]
+# UI de revisión humana (Gradio).
+ui = ["gradio>=4.36"]
+# Almacenamiento de originales en MinIO/S3 (por defecto: filesystem local).
+s3 = ["boto3>=1.34", "minio>=7.2"]
+# Driver de PostgreSQL para el despliegue con compose (en local basta SQLite).
+postgres = ["psycopg[binary]>=3.1"]
+
+[project.scripts]
+docustruct-synth = "docustruct.synth.generator:main"
+docustruct-eval = "docustruct.training.eval_field_f1:main"
+docustruct-review = "docustruct.review.app:main"
+docustruct-export-schema = "docustruct.schemas.export:main"
+
+[project.urls]
+Homepage = "https://github.com/jairosarabia/docustruct"
+Issues = "https://github.com/jairosarabia/docustruct/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/docustruct"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

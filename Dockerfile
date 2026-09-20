@@ -1,0 +1,38 @@
+# ============================================================
+# DocuStruct — imagen multi-stage, usuario no root
+# Etapa 1: builder (instala el paquete y sus extras en un venv)
+# ============================================================
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+RUN python -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+ && /opt/venv/bin/pip install --no-cache-dir ".[ui,s3,postgres]"
+
+# ============================================================
+# Etapa 2: runtime mínimo
+# ============================================================
+FROM python:3.12-slim
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN useradd --create-home --uid 1000 appuser
+COPY --from=builder /opt/venv /opt/venv
+
+WORKDIR /app
+# Golden set incluido para demos y smoke tests dentro del contenedor
+COPY --chown=appuser:appuser evals ./evals
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
+
+USER appuser
+EXPOSE 8040 7861
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD python -c "import httpx; httpx.get('http://localhost:8040/health', timeout=4).raise_for_status()" || exit 1
+
+CMD ["uvicorn", "docustruct.api.app:app", "--host", "0.0.0.0", "--port", "8040"]

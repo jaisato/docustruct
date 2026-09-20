@@ -1,0 +1,40 @@
+# Sincroniza la carpeta space/ (+ ejemplos del golden set) con el Space de HF.
+# Secret necesario: HF_TOKEN (write). Space: Jaisato/docustruct-demo.
+name: deploy-hf
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  space:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Preparar carpeta del Space con ejemplos precargados
+        run: |
+          pip install "huggingface_hub>=0.23"
+          mkdir -p space/ejemplos
+          cp evals/golden/*.pdf evals/golden/*.json space/ejemplos/
+      - name: Subir al Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.create_repo(
+              "Jaisato/docustruct-demo", repo_type="space",
+              space_sdk="gradio", exist_ok=True,
+          )
+          api.upload_folder(
+              folder_path="space", repo_id="Jaisato/docustruct-demo", repo_type="space"
+          )
+          print("Space actualizado")
+          PY

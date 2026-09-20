@@ -1,0 +1,24 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  calidad:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Instalar
+        run: pip install -e ".[dev]"
+      - name: Lint (ruff)
+        run: ruff check src tests scripts
+      - name: Tests (sin VLM/red/GPU)
+        run: pytest
+      - name: Sanidad del evaluador (pred = gold => F1 = 1.0)
+        run: python -m docustruct.training.eval_field_f1 --gold evals/golden --pred evals/golden --umbral 0.999

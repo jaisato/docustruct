@@ -1,0 +1,43 @@
+{
+  "emisor": {
+    "nombre": "Isidoro Villalba Jove",
+    "nif": "64087744S",
+    "direccion": "Ronda Purificación Tello 5 Piso 5 , 07334 Valencia"
+  },
+  "receptor": {
+    "nombre": "Blanca Sancho Alcalá",
+    "nif": "17376341W",
+    "direccion": "Pasaje Custodia Blanco 233, 41702 Valladolid"
+  },
+  "numero_factura": "INV-2025-7691",
+  "fecha_emision": "2025-11-23",
+  "fecha_vencimiento": "2026-01-22",
+  "lineas": [
+    {
+      "descripcion": "Servicio de mensajería",
+      "cantidad": "1",
+      "precio_unitario": "232.4",
+      "tipo_iva": "21",
+      "importe": "232.40"
+    },
+    {
+      "descripcion": "Diseño gráfico y maquetación",
+      "cantidad": "5",
+      "precio_unitario": "221.2",
+      "tipo_iva": "21",
+      "importe": "1106.00"
+    }
+  ],
+  "desglose_iva": [
+    {
+      "tipo_iva": "21",
+      "base": "1338.40",
+      "cuota": "281.06",
+      "tipo_recargo": null,
+      "cuota_recargo": null
+    }
+  ],
+  "total": "1619.46",
+  "moneda": "EUR",
+  "observaciones": "Factura sintética generada por DocuStruct (datos ficticios)."
+}

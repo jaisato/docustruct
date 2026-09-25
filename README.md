@@ -74,13 +74,14 @@ Rutas del backend VLM documentadas:
 git clone https://github.com/jaisato/docustruct && cd docustruct
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,ui]"
-cp .env.example .env
+cp .env.example .env            # claves de desarrollo: cámbialas fuera de tu máquina
 
 # 2) Backend VLM (en el host)
 ollama pull qwen2.5vl:3b        # una vez
 
 # 3) Opción A — todo en Docker (api 8040, worker, redis 6380, postgres 5435,
-#    minio 9002/9003, review-ui 7861; Ollama del host vía host-gateway)
+#    minio 9002/9003, review-ui 7861, solo en 127.0.0.1; Ollama del host vía
+#    host-gateway)
 make up
 # con Ollama en contenedor GPU:  make up-gpu  y  DS_VLM_BASE_URL=http://ollama:11434/v1
 
@@ -144,6 +145,21 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
+`docker compose` exige además estas variables en `.env`, sin valor por
+defecto: si falta alguna, no arranca. `.env.example` trae valores de
+desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
+(`openssl rand -hex 32`), porque van dentro de URLs.
+
+| Variable | Uso |
+|---|---|
+| `REDIS_PASSWORD` | `requirepass` de Redis (API, worker y healthcheck) |
+| `POSTGRES_PASSWORD` | Contraseña del usuario `docustruct` de PostgreSQL |
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Credenciales de MinIO (también las usa la API) |
+| `API_BIND_ADDRESS` / `REVIEW_UI_BIND_ADDRESS` | Interfaz del host para la API (8040) y la UI (7861); por defecto `127.0.0.1` |
+
+Redis, PostgreSQL, MinIO y Ollama solo se publican en `127.0.0.1`. La UI de
+revisión no tiene login propio: no la expongas sin un proxy con autenticación.
+
 El esquema de la factura está versionado en
 [`schemas/factura.schema.json`](schemas/factura.schema.json)
 (`SCHEMA_VERSION`, regenerable con `make schema`).
@@ -186,7 +202,10 @@ en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
 (b) un proveedor API con visión OpenAI-compatible. `deploy-vps.yml` hace
 `docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
 `/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
-exponerla.
+exponerla. Define en `/opt/docustruct/.env` claves propias para las variables
+obligatorias de compose. PostgreSQL solo aplica `POSTGRES_PASSWORD` al crear el
+volumen: si `pgdata` ya existe, cambia antes la clave del usuario
+(`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
 
 **Hugging Face Space (demo pública):** `deploy-hf.yml` sincroniza `space/` con
 el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set

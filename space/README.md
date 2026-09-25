@@ -17,7 +17,7 @@ determinista + revisión humana). Esta demo ligera:
 
 - muestra ejemplos precargados del golden set sintético (PDF + JSON gold), y
 - si se configura `DS_API_URL` (variable/Secret del Space apuntando a una API
-  DocuStruct externa, p. ej. el VPS), permite subir un PDF/imagen y extraerlo
-  en vivo.
+  DocuStruct externa, p. ej. el VPS) y `DS_API_TOKEN` (Secret con el token de
+  esa API), permite subir un PDF/imagen y extraerlo en vivo.
 
-Proyecto completo: <https://github.com/jairosarabia/docustruct>
+Proyecto completo: <https://github.com/jaisato/docustruct>

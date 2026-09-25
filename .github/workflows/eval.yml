@@ -1,5 +1,5 @@
 # Evaluación real del golden set con el VLM local (Ollama) en runner self-hosted con GPU.
-# Gate: micro-F1 >= 0.85. Se lanza a mano (workflow_dispatch) y cada noche.
+# Gate: micro-F1 >= 0.85. Solo se lanza a mano (workflow_dispatch).
 name: eval
 
 on:
@@ -8,8 +8,11 @@ on:
       umbral:
         description: "micro-F1 mínimo para pasar"
         default: "0.85"
-  schedule:
-    - cron: "0 3 * * *" # nightly 03:00 UTC
+  # Sin ejecución nocturna: aún no hay runner [self-hosted, gpu] registrado y el
+  # job programado esperaba en cola 24 h hasta cancelarse cada noche. Cuando el
+  # runner exista (ver README > CI/CD), reactívala descomentando:
+  # schedule:
+  #   - cron: "0 3 * * *" # nightly 03:00 UTC
 
 jobs:
   golden-eval:
@@ -28,10 +31,13 @@ jobs:
       - name: Extraer golden set con el VLM
         run: python scripts/extraer_golden.py --golden evals/golden --out data/preds
       - name: Evaluar F1 por campo (quality gate)
+        env:
+          # Vía env y no interpolado en el script: evita inyección de shell.
+          UMBRAL: ${{ inputs.umbral || '0.85' }}
         run: |
           python -m docustruct.training.eval_field_f1 \
             --gold evals/golden --pred data/preds \
-            --umbral "${{ github.event.inputs.umbral || '0.85' }}" \
+            --umbral "$UMBRAL" \
             --salida data/informe_eval.md
       - name: Publicar informe como resumen
         if: always()

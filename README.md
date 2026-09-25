@@ -1,7 +1,7 @@
 # DocuStruct — Document Intelligence multimodal para facturas españolas
 
-[![ci](https://github.com/jairosarabia/docustruct/actions/workflows/ci.yml/badge.svg)](https://github.com/jairosarabia/docustruct/actions/workflows/ci.yml)
-[![eval](https://github.com/jairosarabia/docustruct/actions/workflows/eval.yml/badge.svg)](https://github.com/jairosarabia/docustruct/actions/workflows/eval.yml)
+[![ci](https://github.com/jaisato/docustruct/actions/workflows/ci.yml/badge.svg)](https://github.com/jaisato/docustruct/actions/workflows/ci.yml)
+[![eval](https://github.com/jaisato/docustruct/actions/workflows/eval.yml/badge.svg)](https://github.com/jaisato/docustruct/actions/workflows/eval.yml)
 [![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-green.svg)](LICENSE)
 [![Demo HF Space](https://img.shields.io/badge/%F0%9F%A4%97%20Space-Jaisato%2Fdocustruct--demo-yellow)](https://huggingface.co/spaces/Jaisato/docustruct-demo)
 
@@ -71,20 +71,22 @@ Rutas del backend VLM documentadas:
 
 ```bash
 # 1) Clonar y preparar entorno
-git clone https://github.com/jairosarabia/docustruct && cd docustruct
+git clone https://github.com/jaisato/docustruct && cd docustruct
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,ui]"
-cp .env.example .env
+cp .env.example .env            # claves de desarrollo: cámbialas fuera de tu máquina
 
 # 2) Backend VLM (en el host)
 ollama pull qwen2.5vl:3b        # una vez
 
 # 3) Opción A — todo en Docker (api 8040, worker, redis 6380, postgres 5435,
-#    minio 9002/9003, review-ui 7861; Ollama del host vía host-gateway)
+#    minio 9002/9003, review-ui 7861, solo en 127.0.0.1; Ollama del host vía
+#    host-gateway)
 make up
 # con Ollama en contenedor GPU:  make up-gpu  y  DS_VLM_BASE_URL=http://ollama:11434/v1
 
-# 3') Opción B — sin Docker (SQLite + cola inline, ideal para probar)
+# 3') Opción B — sin Docker (SQLite + cola inline, ideal para probar;
+#     la API y la UI leen DS_API_TOKEN de .env)
 DS_QUEUE_INLINE=true uvicorn docustruct.api.app:app --port 8040
 # en otra terminal:
 DS_API_URL=http://localhost:8040 docustruct-review   # UI en :7861
@@ -108,19 +110,21 @@ make lint    # ruff
 # 1) Generar 20 facturas sintéticas (PDF + JSON ground truth)
 make synth                      # data/synth/factura_0001.{pdf,json} ...
 
-# 2) Subir una a la API (con el stack levantado)
-curl -s -F "file=@data/synth/factura_0001.pdf;type=application/pdf" \
+# 2) Subir una a la API (con el stack levantado). Todo salvo /health exige
+#    el token de DS_API_TOKEN (el de tu .env)
+AUTH="Authorization: Bearer $(grep '^DS_API_TOKEN=' .env | cut -d= -f2-)"
+curl -s -H "$AUTH" -F "file=@data/synth/factura_0001.pdf;type=application/pdf" \
      localhost:8040/invoices | tee /tmp/resp.json
 ID=$(python -c "import json;print(json.load(open('/tmp/resp.json'))['id'])")
 
 # 3) Consultar resultado, validación y confianza
-curl -s localhost:8040/invoices/$ID | python -m json.tool
-curl -s "localhost:8040/invoices?estado=needs_review" | python -m json.tool
+curl -s -H "$AUTH" localhost:8040/invoices/$ID | python -m json.tool
+curl -s -H "$AUTH" "localhost:8040/invoices?estado=needs_review" | python -m json.tool
 
 # 4) Revisar lo dudoso en la UI (http://localhost:7861): cargar el id,
 #    editar el JSON y "Guardar corrección" (el diff queda en `corrections`),
 #    o aprobar vía API:
-curl -s -X POST localhost:8040/invoices/$ID/review \
+curl -s -H "$AUTH" -X POST localhost:8040/invoices/$ID/review \
      -H 'Content-Type: application/json' -d '{"aprobar": true}'
 ```
 
@@ -131,6 +135,8 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 
 | Variable | Por defecto | Descripción |
 |---|---|---|
+| `DS_API_TOKEN` | — | Token Bearer exigido en todos los endpoints salvo `/health` |
+| `DS_ENVIRONMENT` | `dev` (`production` en compose) | En `production` la API no arranca sin `DS_API_TOKEN`; en `dev` solo avisa |
 | `DS_VLM_BASE_URL` | `http://host.docker.internal:11434/v1` | Endpoint OpenAI-compatible del VLM |
 | `DS_VLM_MODEL` | `qwen2.5vl:3b` | Modelo multimodal |
 | `DS_VLM_USAR_JSON_SCHEMA` | `false` | Enviar `response_format: json_schema` (vLLM/Ollama modernos) |
@@ -139,10 +145,34 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_UMBRAL_AUTO_APROBACION` | `0.85` | Score global mínimo para auto-aprobar |
 | `DS_TOLERANCIA_CENTIMOS` | `2` | Tolerancia del cuadre contable |
 | `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |
+| `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
 | `DS_STORAGE_BACKEND` | `local` | `local` o `minio` (extra `[s3]`) |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
+
+`docker compose` exige además estas variables en `.env`, sin valor por
+defecto: si falta alguna, no arranca. `.env.example` trae valores de
+desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
+(`openssl rand -hex 32`), porque van dentro de URLs.
+
+| Variable | Uso |
+|---|---|
+| `DS_API_TOKEN` | Token de la API; compose también se lo pasa a la UI de revisión |
+| `REDIS_PASSWORD` | `requirepass` de Redis (API, worker y healthcheck) |
+| `POSTGRES_PASSWORD` | Contraseña del usuario `docustruct` de PostgreSQL |
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Credenciales de MinIO (también las usa la API) |
+| `API_BIND_ADDRESS` / `REVIEW_UI_BIND_ADDRESS` | Interfaz del host para la API (8040) y la UI (7861); por defecto `127.0.0.1` |
+
+Redis, PostgreSQL, MinIO y Ollama solo se publican en `127.0.0.1`. La UI de
+revisión no tiene login propio: no la expongas sin un proxy con autenticación.
+
+**Autenticación de la API.** Todos los endpoints salvo `/health` exigen
+`Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
+(comparación en tiempo constante). La UI de revisión y el Space envían el token
+si tienen `DS_API_TOKEN` en su entorno. Sin token configurado, con
+`DS_ENVIRONMENT=production` (el valor que fija compose) la API no arranca; en
+`dev` avisa en el log y deja pasar las peticiones.
 
 El esquema de la factura está versionado en
 [`schemas/factura.schema.json`](schemas/factura.schema.json)
@@ -186,12 +216,16 @@ en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
 (b) un proveedor API con visión OpenAI-compatible. `deploy-vps.yml` hace
 `docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
 `/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
-exponerla.
+exponerla. Define en `/opt/docustruct/.env` claves propias para las variables
+obligatorias de compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica
+`POSTGRES_PASSWORD` al crear el volumen: si `pgdata` ya existe, cambia antes la
+clave del usuario
+(`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
 
 **Hugging Face Space (demo pública):** `deploy-hf.yml` sincroniza `space/` con
 el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set
-precargados y, si defines `DS_API_URL` en los Secrets del Space, extracción en
-vivo contra tu API externa.
+precargados y, si defines `DS_API_URL` y `DS_API_TOKEN` en los Secrets del
+Space, extracción en vivo contra tu API externa.
 
 Secrets necesarios en GitHub:
 
@@ -203,21 +237,23 @@ Secrets necesarios en GitHub:
 | `HF_TOKEN` | deploy-hf | Token *write* de Hugging Face (cuenta Jaisato) |
 | `GITHUB_TOKEN` | docker | Automático; push a GHCR |
 
-Y en el Space (opcionales): `DS_API_URL`, `DS_API_TOKEN`.
+Y en el Space (opcionales): `DS_API_URL` y `DS_API_TOKEN`, con el mismo token
+que la API.
 
 ## CI/CD
 
 | Workflow | Disparador | Qué hace |
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | push/PR | ruff + pytest + sanidad del evaluador (F1=1.0 con pred=gold) |
-| [`eval.yml`](.github/workflows/eval.yml) | manual + nightly | En runner **self-hosted GPU**: extrae `evals/golden` con Ollama real y aplica el gate micro-F1 ≥ 0.85 |
-| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` | buildx → GHCR `ghcr.io/jairosarabia/docustruct` |
+| [`eval.yml`](.github/workflows/eval.yml) | manual | En runner **self-hosted GPU**: extrae `evals/golden` con Ollama real y aplica el gate micro-F1 ≥ 0.85 |
+| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` | buildx → GHCR `ghcr.io/jaisato/docustruct` |
 | [`deploy-vps.yml`](.github/workflows/deploy-vps.yml) | tras docker OK | SSH al VPS, `compose pull && up -d`, smoke test `/health` |
 | [`deploy-hf.yml`](.github/workflows/deploy-hf.yml) | tag `v*` | Sube `space/` + ejemplos al Space de HF |
 
 Alta del runner self-hosted (WSL2 + GPU): GitHub → Settings → Actions →
 Runners → New self-hosted runner, etiquetas `self-hosted, gpu`, con Ollama
-instalado y `qwen2.5vl:3b` descargado.
+instalado y `qwen2.5vl:3b` descargado. Con el runner ya dado de alta se puede
+reactivar la ejecución nocturna descomentando el `schedule` de `eval.yml`.
 
 ## Puntos de extensión
 
@@ -273,3 +309,11 @@ envía una ruta POSIX como Windows. Se rechazan nombres vacíos o especiales.
 El almacenamiento local comprueba que las claves resueltas permanezcan dentro de
 `DS_STORAGE_DIR`, incluidos enlaces simbólicos, tanto al guardar como al leer.
 Los archivos normales mantienen sus claves `invoice_id/nombre`.
+
+El tipo del documento se detecta por su contenido (firma inicial): se aceptan
+PDF, PNG, JPEG, WebP y TIFF, y cualquier otra cosa se rechaza con 415 aunque el
+cliente declare otro MIME o extensión. Se guarda el MIME detectado, no el
+declarado. La subida se lee por bloques y se corta con 413 al superar
+`DS_MAX_UPLOAD_MB`. `GET /invoices/{id}/file` sirve el original siempre como
+adjunto (`Content-Disposition: attachment`) y con
+`X-Content-Type-Options: nosniff`.

@@ -93,7 +93,7 @@ class FacturaExtraida(BaseModel):
 
     model_config = ConfigDict(
         json_schema_extra={
-            "$id": "https://github.com/jairosarabia/docustruct/schemas/factura.schema.json",
+            "$id": "https://github.com/jaisato/docustruct/schemas/factura.schema.json",
             "version": SCHEMA_VERSION,
         }
     )

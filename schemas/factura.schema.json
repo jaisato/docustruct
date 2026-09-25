@@ -198,7 +198,7 @@
       "type": "object"
     }
   },
-  "$id": "https://github.com/jairosarabia/docustruct/schemas/factura.schema.json",
+  "$id": "https://github.com/jaisato/docustruct/schemas/factura.schema.json",
   "description": "Factura española completa extraída de un PDF o imagen.",
   "properties": {
     "emisor": {

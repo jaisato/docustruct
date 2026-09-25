@@ -140,6 +140,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_UMBRAL_AUTO_APROBACION` | `0.85` | Score global mínimo para auto-aprobar |
 | `DS_TOLERANCIA_CENTIMOS` | `2` | Tolerancia del cuadre contable |
 | `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |
+| `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
 | `DS_STORAGE_BACKEND` | `local` | `local` o `minio` (extra `[s3]`) |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
@@ -293,3 +294,11 @@ envía una ruta POSIX como Windows. Se rechazan nombres vacíos o especiales.
 El almacenamiento local comprueba que las claves resueltas permanezcan dentro de
 `DS_STORAGE_DIR`, incluidos enlaces simbólicos, tanto al guardar como al leer.
 Los archivos normales mantienen sus claves `invoice_id/nombre`.
+
+El tipo del documento se detecta por su contenido (firma inicial): se aceptan
+PDF, PNG, JPEG, WebP y TIFF, y cualquier otra cosa se rechaza con 415 aunque el
+cliente declare otro MIME o extensión. Se guarda el MIME detectado, no el
+declarado. La subida se lee por bloques y se corta con 413 al superar
+`DS_MAX_UPLOAD_MB`. `GET /invoices/{id}/file` sirve el original siempre como
+adjunto (`Content-Disposition: attachment`) y con
+`X-Content-Type-Options: nosniff`.

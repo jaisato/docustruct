@@ -1,13 +1,17 @@
 """Tests de la API con TestClient y extractor VLM mockeado (sin red ni GPU)."""
 
 import copy
+import io
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
-from docustruct.api.app import create_app
+from docustruct.api.app import _detectar_tipo, create_app
 from docustruct.config import get_settings
+from docustruct.db import base as db_base
+from docustruct.db import models
 from docustruct.extract.vlm import ResultadoVLM
 from docustruct.synth.render import factura_a_pdf
 
@@ -15,6 +19,13 @@ from docustruct.synth.render import factura_a_pdf
 @pytest.fixture
 def pdf_factura(tmp_path, factura_valida) -> bytes:
     return factura_a_pdf(factura_valida, tmp_path / "subida.pdf").read_bytes()
+
+
+@pytest.fixture
+def png_factura() -> bytes:
+    contenedor = io.BytesIO()
+    Image.new("RGB", (8, 8), "white").save(contenedor, format="PNG")
+    return contenedor.getvalue()
 
 
 @pytest.fixture
@@ -124,6 +135,96 @@ def test_tipo_no_soportado_da_415(cliente_api):
         "/invoices", files={"file": ("notas.txt", b"hola", "text/plain")}
     )
     assert respuesta.status_code == 415
+
+
+@pytest.mark.parametrize(
+    ("cabecera", "tipo"),
+    [
+        (b"%PDF-1.7\n", "application/pdf"),
+        (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "image/png"),
+        (b"\xff\xd8\xff\xe0\x00\x10JFIF", "image/jpeg"),
+        (b"II*\x00\x08\x00\x00\x00", "image/tiff"),
+        (b"MM\x00*\x00\x00\x00\x08", "image/tiff"),
+        (b"RIFF\x24\x00\x00\x00WEBPVP8 ", "image/webp"),
+        (b"<html><script>alert(1)</script></html>", None),
+        (b"RIFF\x24\x00\x00\x00WAVEfmt ", None),
+        (b"GIF89a\x01\x00", None),
+    ],
+)
+def test_detecta_tipo_por_firma(cabecera, tipo):
+    assert _detectar_tipo(cabecera) == tipo
+
+
+def test_mime_declarado_falso_da_415(cliente_api):
+    # HTML con MIME y extensión de PDF: decide el contenido, no el cliente.
+    html = b"<html><script>alert(1)</script></html>"
+    respuesta = cliente_api.post(
+        "/invoices", files={"file": ("factura.pdf", html, "application/pdf")}
+    )
+    assert respuesta.status_code == 415
+    assert cliente_api.get("/invoices").json()["total"] == 0
+
+
+def test_subida_demasiado_grande_da_413(monkeypatch, cliente_api):
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    grande = b"%PDF-" + b"0" * (1024 * 1024)
+    respuesta = cliente_api.post(
+        "/invoices", files={"file": ("grande.pdf", grande, "application/pdf")}
+    )
+    assert respuesta.status_code == 413
+    assert cliente_api.get("/invoices").json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    ("documento", "nombre", "tipo_real"),
+    [
+        ("pdf_factura", "factura.pdf", "application/pdf"),
+        ("png_factura", "factura.png", "image/png"),
+    ],
+)
+def test_guarda_el_tipo_detectado_y_no_el_declarado(
+    request, cliente_api, documento, nombre, tipo_real
+):
+    datos = request.getfixturevalue(documento)
+    respuesta = cliente_api.post("/invoices", files={"file": (nombre, datos, "text/html")})
+    assert respuesta.status_code == 201, respuesta.text
+    invoice_id = respuesta.json()["id"]
+    with db_base.crear_sesion() as sesion:
+        assert sesion.get(models.Invoice, invoice_id).content_type == tipo_real
+    original = cliente_api.get(f"/invoices/{invoice_id}/file")
+    assert original.headers["content-type"] == tipo_real
+    assert original.content == datos
+
+
+@pytest.mark.parametrize(
+    ("nombre", "disposicion"),
+    [
+        ("factura.pdf", 'attachment; filename="factura.pdf"'),
+        ("factura española.pdf", "attachment; filename*=utf-8''factura%20espa%C3%B1ola.pdf"),
+    ],
+)
+def test_original_se_descarga_como_adjunto_sin_sniffing(
+    cliente_api, pdf_factura, nombre, disposicion
+):
+    respuesta = cliente_api.post(
+        "/invoices", files={"file": (nombre, pdf_factura, "application/pdf")}
+    )
+    assert respuesta.status_code == 201, respuesta.text
+    original = cliente_api.get(f"/invoices/{respuesta.json()['id']}/file")
+    assert original.headers["content-disposition"] == disposicion
+    assert original.headers["x-content-type-options"] == "nosniff"
+
+
+def test_fila_antigua_con_mime_del_cliente_se_sirve_como_binario(cliente_api, pdf_factura):
+    creada = _subir(cliente_api, pdf_factura)
+    with db_base.crear_sesion() as sesion:  # fila guardada antes de detectar el tipo
+        sesion.get(models.Invoice, creada["id"]).content_type = "text/html"
+        sesion.commit()
+    original = cliente_api.get(f"/invoices/{creada['id']}/file")
+    assert original.headers["content-type"] == "application/octet-stream"
+    assert original.headers["content-disposition"].startswith("attachment")
+    assert original.headers["x-content-type-options"] == "nosniff"
 
 
 def test_revision_sin_extraccion_da_409(cliente_api, monkeypatch, pdf_factura):

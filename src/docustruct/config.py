@@ -19,6 +19,8 @@ class Ajustes(BaseSettings):
     # --- API y persistencia ---------------------------------------------
     api_url: str = "http://localhost:8040"
     database_url: str = "sqlite:///./data/docustruct.db"
+    #: Tamaño máximo de un documento subido, en MB (413 si se supera).
+    max_upload_mb: int = 20
 
     # --- Cola de trabajos (RQ) ------------------------------------------
     redis_url: str = "redis://localhost:6380/0"

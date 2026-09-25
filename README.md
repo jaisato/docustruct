@@ -210,14 +210,15 @@ Y en el Space (opcionales): `DS_API_URL`, `DS_API_TOKEN`.
 | Workflow | Disparador | Qué hace |
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | push/PR | ruff + pytest + sanidad del evaluador (F1=1.0 con pred=gold) |
-| [`eval.yml`](.github/workflows/eval.yml) | manual + nightly | En runner **self-hosted GPU**: extrae `evals/golden` con Ollama real y aplica el gate micro-F1 ≥ 0.85 |
-| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` | buildx → GHCR `ghcr.io/jairosarabia/docustruct` |
+| [`eval.yml`](.github/workflows/eval.yml) | manual | En runner **self-hosted GPU**: extrae `evals/golden` con Ollama real y aplica el gate micro-F1 ≥ 0.85 |
+| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` | buildx → GHCR `ghcr.io/jaisato/docustruct` |
 | [`deploy-vps.yml`](.github/workflows/deploy-vps.yml) | tras docker OK | SSH al VPS, `compose pull && up -d`, smoke test `/health` |
 | [`deploy-hf.yml`](.github/workflows/deploy-hf.yml) | tag `v*` | Sube `space/` + ejemplos al Space de HF |
 
 Alta del runner self-hosted (WSL2 + GPU): GitHub → Settings → Actions →
 Runners → New self-hosted runner, etiquetas `self-hosted, gpu`, con Ollama
-instalado y `qwen2.5vl:3b` descargado.
+instalado y `qwen2.5vl:3b` descargado. Con el runner ya dado de alta se puede
+reactivar la ejecución nocturna descomentando el `schedule` de `eval.yml`.
 
 ## Puntos de extensión
 

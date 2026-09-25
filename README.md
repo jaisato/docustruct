@@ -1,7 +1,7 @@
 # DocuStruct — Document Intelligence multimodal para facturas españolas
 
-[![ci](https://github.com/jairosarabia/docustruct/actions/workflows/ci.yml/badge.svg)](https://github.com/jairosarabia/docustruct/actions/workflows/ci.yml)
-[![eval](https://github.com/jairosarabia/docustruct/actions/workflows/eval.yml/badge.svg)](https://github.com/jairosarabia/docustruct/actions/workflows/eval.yml)
+[![ci](https://github.com/jaisato/docustruct/actions/workflows/ci.yml/badge.svg)](https://github.com/jaisato/docustruct/actions/workflows/ci.yml)
+[![eval](https://github.com/jaisato/docustruct/actions/workflows/eval.yml/badge.svg)](https://github.com/jaisato/docustruct/actions/workflows/eval.yml)
 [![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-green.svg)](LICENSE)
 [![Demo HF Space](https://img.shields.io/badge/%F0%9F%A4%97%20Space-Jaisato%2Fdocustruct--demo-yellow)](https://huggingface.co/spaces/Jaisato/docustruct-demo)
 
@@ -71,7 +71,7 @@ Rutas del backend VLM documentadas:
 
 ```bash
 # 1) Clonar y preparar entorno
-git clone https://github.com/jairosarabia/docustruct && cd docustruct
+git clone https://github.com/jaisato/docustruct && cd docustruct
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,ui]"
 cp .env.example .env

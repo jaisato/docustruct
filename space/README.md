@@ -20,4 +20,4 @@ determinista + revisión humana). Esta demo ligera:
   DocuStruct externa, p. ej. el VPS), permite subir un PDF/imagen y extraerlo
   en vivo.
 
-Proyecto completo: <https://github.com/jairosarabia/docustruct>
+Proyecto completo: <https://github.com/jaisato/docustruct>

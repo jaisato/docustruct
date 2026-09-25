@@ -47,8 +47,8 @@ docustruct-review = "docustruct.review.app:main"
 docustruct-export-schema = "docustruct.schemas.export:main"
 
 [project.urls]
-Homepage = "https://github.com/jairosarabia/docustruct"
-Issues = "https://github.com/jairosarabia/docustruct/issues"
+Homepage = "https://github.com/jaisato/docustruct"
+Issues = "https://github.com/jaisato/docustruct/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/docustruct"]

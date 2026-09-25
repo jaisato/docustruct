@@ -82,7 +82,7 @@ with gr.Blocks(title="DocuStruct — demo") as demo:
     gr.Markdown(
         "# DocuStruct — extracción estructurada de facturas españolas\n"
         "VLM local + validación determinista (NIF, cuadre de IVA) + revisión humana. "
-        "[Repositorio](https://github.com/jairosarabia/docustruct)"
+        "[Repositorio](https://github.com/jaisato/docustruct)"
     )
     with gr.Tab("Ejemplos del golden set"):
         selector = gr.Dropdown(choices=listar_ejemplos(), label="Factura sintética")

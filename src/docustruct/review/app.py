@@ -6,7 +6,7 @@ la API, que registra el diff campo a campo en ``corrections``).
 
 Arranque: ``docustruct-review`` (o ``python -m docustruct.review.app``).
 Requiere el extra ``[ui]`` (``pip install 'docustruct[ui]'``) y la API en
-marcha (``DS_API_URL``).
+marcha (``DS_API_URL``; con ``DS_API_TOKEN`` si la API exige token).
 """
 
 import json
@@ -17,7 +17,11 @@ from docustruct.config import get_settings
 
 
 def _api() -> httpx.Client:
-    return httpx.Client(base_url=get_settings().api_url.rstrip("/"), timeout=30.0)
+    ajustes = get_settings()
+    cabeceras = {}
+    if ajustes.api_token is not None:
+        cabeceras["Authorization"] = f"Bearer {ajustes.api_token.get_secret_value()}"
+    return httpx.Client(base_url=ajustes.api_url.rstrip("/"), timeout=30.0, headers=cabeceras)
 
 
 def listar_pendientes() -> list[list[str]]:

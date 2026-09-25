@@ -12,13 +12,19 @@ Endpoints:
 * ``POST /invoices/{id}/review``: aprobación o corrección humana; guarda el
   diff campo a campo en ``corrections`` (dataset del data flywheel).
 * ``GET /health``: sonda de vida.
+
+Todos los endpoints salvo ``/health`` exigen ``Authorization: Bearer
+<DS_API_TOKEN>``.
 """
 
+import logging
+import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -33,6 +39,12 @@ from docustruct.intake import queue as cola
 from docustruct.intake import storage
 from docustruct.schemas.factura import SCHEMA_VERSION, FacturaExtraida
 from docustruct.validate import rules
+
+logger = logging.getLogger(__name__)
+
+#: Sondas accesibles sin token; todo lo demás lo exige.
+_RUTAS_PUBLICAS = frozenset({"/health"})
+_esquema_bearer = HTTPBearer(auto_error=False)
 
 #: Firmas (magic bytes) de los formatos que procesa el pipeline. El tipo se
 #: decide por el contenido: el MIME y la extensión que declara el cliente no
@@ -85,8 +97,51 @@ def get_db():
 SesionBD = Annotated[Session, Depends(get_db)]
 
 
+def exigir_token(
+    request: Request,
+    credenciales: Annotated[HTTPAuthorizationCredentials | None, Depends(_esquema_bearer)],
+) -> None:
+    """Dependencia global: exige ``Authorization: Bearer <DS_API_TOKEN>``.
+
+    Sin token configurado solo deja pasar en ``DS_ENVIRONMENT=dev``.
+    """
+    if getattr(request.scope.get("route"), "path", None) in _RUTAS_PUBLICAS:
+        return
+    ajustes = get_settings()
+    token = ajustes.api_token
+    if token is None and ajustes.environment == "dev":
+        return  # desarrollo sin token: ya se avisó al arrancar
+    if (
+        token is None
+        or credenciales is None
+        or not secrets.compare_digest(
+            credenciales.credentials.encode(), token.get_secret_value().encode()
+        )
+    ):
+        raise HTTPException(
+            401, "Token de API ausente o no válido", headers={"WWW-Authenticate": "Bearer"}
+        )
+
+
+def _comprobar_autenticacion() -> None:
+    """Sin ``DS_API_TOKEN`` la API no arranca en producción; en desarrollo avisa."""
+    ajustes = get_settings()
+    if ajustes.api_token is not None:
+        return
+    if ajustes.environment == "production":
+        raise RuntimeError(
+            "DS_API_TOKEN no está definido y DS_ENVIRONMENT=production: "
+            "la API no arranca sin autenticación"
+        )
+    logger.warning(
+        "DS_API_TOKEN no está definido: la API acepta peticiones SIN autenticación. "
+        "Solo para desarrollo; defínelo antes de exponerla."
+    )
+
+
 @asynccontextmanager
 async def _ciclo_vida(app: FastAPI):
+    _comprobar_autenticacion()
     db_base.init_db()
     yield
 
@@ -112,6 +167,7 @@ def create_app() -> FastAPI:
         version=__version__,
         description="Extracción estructurada de facturas españolas con VLM local",
         lifespan=_ciclo_vida,
+        dependencies=[Depends(exigir_token)],
     )
 
     @app.get("/health")

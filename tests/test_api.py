@@ -2,9 +2,11 @@
 
 import copy
 import io
+import logging
 from decimal import Decimal
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -29,8 +31,8 @@ def png_factura() -> bytes:
 
 
 @pytest.fixture
-def cliente_api(monkeypatch, factura_valida):
-    """TestClient con el extractor VLM sustituido por un doble determinista."""
+def cliente_api(monkeypatch, factura_valida, token_api):
+    """TestClient autenticado con el extractor VLM sustituido por un doble determinista."""
 
     class ClienteVLMFalso:
         def __init__(self, *args, **kwargs):
@@ -45,7 +47,7 @@ def cliente_api(monkeypatch, factura_valida):
             )
 
     monkeypatch.setattr("docustruct.intake.jobs.ClienteVLM", ClienteVLMFalso)
-    with TestClient(create_app()) as cliente:
+    with TestClient(create_app(), headers={"Authorization": f"Bearer {token_api}"}) as cliente:
         yield cliente
 
 
@@ -260,3 +262,75 @@ def test_subida_rechaza_nombre_invalido(cliente_api, filename):
         "/invoices", files={"file": (filename, b"invalid", "application/pdf")}
     )
     assert respuesta.status_code == 400
+
+
+def _rutas_protegidas() -> list[tuple[str, str]]:
+    return sorted(
+        (metodo, ruta.path.replace("{invoice_id}", "x"))
+        for ruta in create_app().routes
+        if isinstance(ruta, APIRoute) and ruta.path != "/health"
+        for metodo in ruta.methods
+    )
+
+
+@pytest.mark.parametrize(("metodo", "ruta"), _rutas_protegidas())
+def test_todo_salvo_health_exige_token(metodo, ruta):
+    with TestClient(create_app()) as cliente:
+        respuesta = cliente.request(metodo, ruta)
+    assert respuesta.status_code == 401
+    assert respuesta.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize(
+    "cabecera",
+    [
+        "Bearer token-incorrecto",
+        "Bearer {token}x",
+        "Bearer",
+        "Basic dXN1YXJpbzpjbGF2ZQ==",
+        "{token}",
+    ],
+)
+def test_token_incorrecto_da_401(cabecera, token_api):
+    # "{token}" se sustituye por el token válido: con sufijo o sin esquema no vale.
+    cabeceras = {"Authorization": cabecera.format(token=token_api)}
+    with TestClient(create_app(), headers=cabeceras) as cliente:
+        assert cliente.get("/invoices").status_code == 401
+
+
+def test_token_correcto_da_acceso(token_api):
+    with TestClient(create_app(), headers={"Authorization": f"Bearer {token_api}"}) as cliente:
+        assert cliente.get("/invoices").status_code == 200
+
+
+def test_health_no_exige_token():
+    with TestClient(create_app()) as cliente:
+        assert cliente.get("/health").status_code == 200
+
+
+def test_produccion_sin_token_no_arranca(monkeypatch):
+    monkeypatch.setenv("DS_ENVIRONMENT", "production")
+    monkeypatch.setenv("DS_API_TOKEN", "")
+    get_settings.cache_clear()
+    with pytest.raises(RuntimeError, match="DS_API_TOKEN"), TestClient(create_app()):
+        pass
+
+
+def test_produccion_con_token_exige_token(monkeypatch, token_api):
+    monkeypatch.setenv("DS_ENVIRONMENT", "production")
+    get_settings.cache_clear()
+    with TestClient(create_app()) as cliente:
+        assert cliente.get("/invoices").status_code == 401
+        autorizado = {"Authorization": f"Bearer {token_api}"}
+        assert cliente.get("/invoices", headers=autorizado).status_code == 200
+
+
+def test_desarrollo_sin_token_avisa_y_deja_pasar(monkeypatch, caplog):
+    monkeypatch.setenv("DS_API_TOKEN", "")
+    get_settings.cache_clear()
+    with (
+        caplog.at_level(logging.WARNING, logger="docustruct.api.app"),
+        TestClient(create_app()) as cliente,
+    ):
+        assert cliente.get("/invoices").status_code == 200
+    assert "SIN autenticación" in caplog.text

@@ -85,7 +85,8 @@ ollama pull qwen2.5vl:3b        # una vez
 make up
 # con Ollama en contenedor GPU:  make up-gpu  y  DS_VLM_BASE_URL=http://ollama:11434/v1
 
-# 3') Opción B — sin Docker (SQLite + cola inline, ideal para probar)
+# 3') Opción B — sin Docker (SQLite + cola inline, ideal para probar;
+#     la API y la UI leen DS_API_TOKEN de .env)
 DS_QUEUE_INLINE=true uvicorn docustruct.api.app:app --port 8040
 # en otra terminal:
 DS_API_URL=http://localhost:8040 docustruct-review   # UI en :7861
@@ -109,19 +110,21 @@ make lint    # ruff
 # 1) Generar 20 facturas sintéticas (PDF + JSON ground truth)
 make synth                      # data/synth/factura_0001.{pdf,json} ...
 
-# 2) Subir una a la API (con el stack levantado)
-curl -s -F "file=@data/synth/factura_0001.pdf;type=application/pdf" \
+# 2) Subir una a la API (con el stack levantado). Todo salvo /health exige
+#    el token de DS_API_TOKEN (el de tu .env)
+AUTH="Authorization: Bearer $(grep '^DS_API_TOKEN=' .env | cut -d= -f2-)"
+curl -s -H "$AUTH" -F "file=@data/synth/factura_0001.pdf;type=application/pdf" \
      localhost:8040/invoices | tee /tmp/resp.json
 ID=$(python -c "import json;print(json.load(open('/tmp/resp.json'))['id'])")
 
 # 3) Consultar resultado, validación y confianza
-curl -s localhost:8040/invoices/$ID | python -m json.tool
-curl -s "localhost:8040/invoices?estado=needs_review" | python -m json.tool
+curl -s -H "$AUTH" localhost:8040/invoices/$ID | python -m json.tool
+curl -s -H "$AUTH" "localhost:8040/invoices?estado=needs_review" | python -m json.tool
 
 # 4) Revisar lo dudoso en la UI (http://localhost:7861): cargar el id,
 #    editar el JSON y "Guardar corrección" (el diff queda en `corrections`),
 #    o aprobar vía API:
-curl -s -X POST localhost:8040/invoices/$ID/review \
+curl -s -H "$AUTH" -X POST localhost:8040/invoices/$ID/review \
      -H 'Content-Type: application/json' -d '{"aprobar": true}'
 ```
 
@@ -132,6 +135,8 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 
 | Variable | Por defecto | Descripción |
 |---|---|---|
+| `DS_API_TOKEN` | — | Token Bearer exigido en todos los endpoints salvo `/health` |
+| `DS_ENVIRONMENT` | `dev` (`production` en compose) | En `production` la API no arranca sin `DS_API_TOKEN`; en `dev` solo avisa |
 | `DS_VLM_BASE_URL` | `http://host.docker.internal:11434/v1` | Endpoint OpenAI-compatible del VLM |
 | `DS_VLM_MODEL` | `qwen2.5vl:3b` | Modelo multimodal |
 | `DS_VLM_USAR_JSON_SCHEMA` | `false` | Enviar `response_format: json_schema` (vLLM/Ollama modernos) |
@@ -153,6 +158,7 @@ desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
 
 | Variable | Uso |
 |---|---|
+| `DS_API_TOKEN` | Token de la API; compose también se lo pasa a la UI de revisión |
 | `REDIS_PASSWORD` | `requirepass` de Redis (API, worker y healthcheck) |
 | `POSTGRES_PASSWORD` | Contraseña del usuario `docustruct` de PostgreSQL |
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Credenciales de MinIO (también las usa la API) |
@@ -160,6 +166,13 @@ desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
 
 Redis, PostgreSQL, MinIO y Ollama solo se publican en `127.0.0.1`. La UI de
 revisión no tiene login propio: no la expongas sin un proxy con autenticación.
+
+**Autenticación de la API.** Todos los endpoints salvo `/health` exigen
+`Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
+(comparación en tiempo constante). La UI de revisión y el Space envían el token
+si tienen `DS_API_TOKEN` en su entorno. Sin token configurado, con
+`DS_ENVIRONMENT=production` (el valor que fija compose) la API no arranca; en
+`dev` avisa en el log y deja pasar las peticiones.
 
 El esquema de la factura está versionado en
 [`schemas/factura.schema.json`](schemas/factura.schema.json)
@@ -204,14 +217,15 @@ en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
 `docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
 `/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
 exponerla. Define en `/opt/docustruct/.env` claves propias para las variables
-obligatorias de compose. PostgreSQL solo aplica `POSTGRES_PASSWORD` al crear el
-volumen: si `pgdata` ya existe, cambia antes la clave del usuario
+obligatorias de compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica
+`POSTGRES_PASSWORD` al crear el volumen: si `pgdata` ya existe, cambia antes la
+clave del usuario
 (`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
 
 **Hugging Face Space (demo pública):** `deploy-hf.yml` sincroniza `space/` con
 el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set
-precargados y, si defines `DS_API_URL` en los Secrets del Space, extracción en
-vivo contra tu API externa.
+precargados y, si defines `DS_API_URL` y `DS_API_TOKEN` en los Secrets del
+Space, extracción en vivo contra tu API externa.
 
 Secrets necesarios en GitHub:
 
@@ -223,7 +237,8 @@ Secrets necesarios en GitHub:
 | `HF_TOKEN` | deploy-hf | Token *write* de Hugging Face (cuenta Jaisato) |
 | `GITHUB_TOKEN` | docker | Automático; push a GHCR |
 
-Y en el Space (opcionales): `DS_API_URL`, `DS_API_TOKEN`.
+Y en el Space (opcionales): `DS_API_URL` y `DS_API_TOKEN`, con el mismo token
+que la API.
 
 ## CI/CD
 

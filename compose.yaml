@@ -3,7 +3,7 @@
 # Solo en 127.0.0.1: api y review-ui por defecto (API_BIND_ADDRESS /
 # REVIEW_UI_BIND_ADDRESS para cambiarlo); redis, postgres, minio y ollama siempre.
 # Credenciales obligatorias en .env (ver .env.example): REDIS_PASSWORD,
-# POSTGRES_PASSWORD, MINIO_ROOT_USER y MINIO_ROOT_PASSWORD.
+# POSTGRES_PASSWORD, MINIO_ROOT_USER, MINIO_ROOT_PASSWORD y DS_API_TOKEN.
 # Perfil "gpu": añade Ollama en contenedor con GPU NVIDIA (si no, usa el Ollama
 # del host vía host.docker.internal:11434).
 name: docustruct
@@ -31,7 +31,11 @@ services:
     build: .
     ports:
       - "${API_BIND_ADDRESS:-127.0.0.1}:8040:8040"
-    environment: *env-comun
+    environment:
+      <<: *env-comun
+      # En production la API no arranca sin DS_API_TOKEN.
+      DS_ENVIRONMENT: ${DS_ENVIRONMENT:-production}
+      DS_API_TOKEN: ${DS_API_TOKEN:?ver .env.example}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -68,6 +72,7 @@ services:
       - "${REVIEW_UI_BIND_ADDRESS:-127.0.0.1}:7861:7861"
     environment:
       DS_API_URL: http://api:8040
+      DS_API_TOKEN: ${DS_API_TOKEN:?ver .env.example}
     depends_on:
       - api
 

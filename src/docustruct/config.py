@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +18,10 @@ class Ajustes(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DS_", env_file=".env", extra="ignore")
 
     # --- API y persistencia ---------------------------------------------
+    #: En ``production`` la API no arranca sin ``api_token``; en ``dev`` solo avisa.
+    environment: Literal["dev", "production"] = "dev"
+    #: Token Bearer que exige la API en todo salvo ``/health`` (y que envía la UI).
+    api_token: SecretStr | None = None
     api_url: str = "http://localhost:8040"
     database_url: str = "sqlite:///./data/docustruct.db"
     #: Tamaño máximo de un documento subido, en MB (413 si se supera).
@@ -64,6 +69,12 @@ class Ajustes(BaseSettings):
     # --- Notificaciones --------------------------------------------------
     #: Si se define, se hace POST con el resultado al terminar cada factura.
     webhook_url: str | None = None
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _token_vacio_es_none(cls, valor: object) -> object:
+        """``DS_API_TOKEN=`` (vacío) equivale a no configurar token."""
+        return None if isinstance(valor, str) and not valor.strip() else valor
 
 
 @lru_cache

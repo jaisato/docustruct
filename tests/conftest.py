@@ -8,10 +8,14 @@ from faker import Faker
 from docustruct.config import get_settings
 from docustruct.synth.generator import generar_factura
 
+TOKEN_API = "token-de-pruebas"
+
 
 @pytest.fixture(autouse=True)
 def entorno_pruebas(tmp_path, monkeypatch):
-    """Aísla cada test: BD SQLite propia, almacenamiento local y cola inline."""
+    """Aísla cada test: BD SQLite propia, almacenamiento local, cola inline y token."""
+    monkeypatch.setenv("DS_ENVIRONMENT", "dev")
+    monkeypatch.setenv("DS_API_TOKEN", TOKEN_API)
     monkeypatch.setenv("DS_QUEUE_INLINE", "true")
     monkeypatch.setenv("DS_DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
     monkeypatch.setenv("DS_STORAGE_BACKEND", "local")
@@ -21,6 +25,12 @@ def entorno_pruebas(tmp_path, monkeypatch):
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def token_api() -> str:
+    """Token de API configurado por ``entorno_pruebas``."""
+    return TOKEN_API
 
 
 @pytest.fixture

@@ -25,3 +25,41 @@ def test_imagen_suelta_y_base64(tmp_path):
     assert max(imagenes[0].size) <= 1280
     b64 = imagen_a_base64_png(imagenes[0])
     assert isinstance(b64, str) and len(b64) > 100
+
+
+def test_formato_se_decide_por_contenido_no_por_extension():
+    from PIL import Image
+
+    contenedor = io.BytesIO()
+    Image.new("RGB", (300, 200), "white").save(contenedor, format="JPEG")
+    # Extensión engañosa o desconocida: el contenido manda.
+    assert len(documento_a_imagenes(contenedor.getvalue(), "foto.pdf")) == 1
+    assert len(documento_a_imagenes(contenedor.getvalue(), "scan.jfif")) == 1
+
+
+def test_contenido_no_soportado_da_error_claro():
+    import pytest
+
+    with pytest.raises(ValueError, match="no soportado"):
+        documento_a_imagenes(b"esto no es una imagen", "nota.png")
+
+
+def test_imagen_con_dimensiones_gigantes_se_rechaza_sin_decodificar(monkeypatch):
+    import pytest
+    from PIL import Image
+
+    from docustruct.preprocess import images
+
+    monkeypatch.setattr(images, "MAX_PIXELES_IMAGEN", 1000)
+    contenedor = io.BytesIO()
+    Image.new("RGB", (100, 100), "white").save(contenedor, format="PNG")
+    with pytest.raises(ValueError, match="demasiado grande"):
+        documento_a_imagenes(contenedor.getvalue(), "x.png")
+
+
+def test_escala_render_acotada_para_paginas_gigantes():
+    from docustruct.preprocess.pdf import escala_render
+
+    assert escala_render(595, 842, 1280) == 2.0  # A4: escala nominal
+    escala = escala_render(14400, 14400, 1280)  # MediaBox máximo de PDF
+    assert 14400 * escala <= 2 * 1280

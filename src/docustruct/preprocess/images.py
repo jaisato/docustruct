@@ -10,7 +10,10 @@ from docustruct.preprocess.pdf import pdf_a_imagenes
 if TYPE_CHECKING:  # pragma: no cover - solo para tipado
     from PIL import Image
 
-_EXTENSIONES_IMAGEN = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+#: Píxeles máximos de una imagen subida antes de decodificarla (~50 MP: un
+#: escaneo A4 a 600 dpi ronda 35 MP). Evita "bombas de descompresión": PIL solo
+#: avisa hasta ~179 MP y un PNG pequeño puede declarar dimensiones enormes.
+MAX_PIXELES_IMAGEN = 50_000_000
 
 
 def cargar_imagen(datos: bytes, max_lado: int | None = None) -> "Image.Image":
@@ -18,7 +21,13 @@ def cargar_imagen(datos: bytes, max_lado: int | None = None) -> "Image.Image":
     from PIL import Image  # import perezoso
 
     max_lado = max_lado or get_settings().max_lado_imagen
-    imagen = Image.open(io.BytesIO(datos)).convert("RGB")
+    imagen = Image.open(io.BytesIO(datos))
+    ancho, alto = imagen.size  # Image.open solo lee la cabecera: aún no decodifica
+    if ancho * alto > MAX_PIXELES_IMAGEN:
+        raise ValueError(
+            f"Imagen demasiado grande ({ancho}x{alto} px; máximo {MAX_PIXELES_IMAGEN} píxeles)"
+        )
+    imagen = imagen.convert("RGB")
     imagen.thumbnail((max_lado, max_lado), Image.Resampling.LANCZOS)
     return imagen
 
@@ -31,9 +40,18 @@ def imagen_a_base64_png(imagen: "Image.Image") -> str:
 
 
 def documento_a_imagenes(datos: bytes, nombre: str = "") -> list["Image.Image"]:
-    """Convierte un documento (PDF o imagen) en la lista de imágenes a extraer."""
-    if datos[:5] == b"%PDF-" or nombre.lower().endswith(".pdf"):
+    """Convierte un documento (PDF o imagen) en la lista de imágenes a extraer.
+
+    El formato se decide por el contenido, igual que en la API al subirlo: la
+    extensión del nombre que puso el cliente no es fiable (``scan.jfif`` es un
+    JPEG válido y ``factura.pdf`` puede ser una foto). ``nombre`` solo se usa
+    en el mensaje de error.
+    """
+    if datos[:5] == b"%PDF-":
         return pdf_a_imagenes(datos)
-    if nombre and not nombre.lower().endswith(_EXTENSIONES_IMAGEN):
-        raise ValueError(f"Formato de documento no soportado: {nombre}")
-    return [cargar_imagen(datos)]
+    from PIL import UnidentifiedImageError  # import perezoso
+
+    try:
+        return [cargar_imagen(datos)]
+    except UnidentifiedImageError as excepcion:
+        raise ValueError(f"Formato de documento no soportado: {nombre or '?'}") from excepcion

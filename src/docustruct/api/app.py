@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -213,8 +213,8 @@ def create_app() -> FastAPI:
     def listar_facturas(
         sesion: SesionBD,
         estado: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict:
         consulta = select(models.Invoice).order_by(models.Invoice.created_at.desc())
         contador = select(func.count()).select_from(models.Invoice)

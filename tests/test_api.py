@@ -97,6 +97,13 @@ def test_listado_con_filtro_por_estado(cliente_api, pdf_factura):
     assert cliente_api.get("/invoices", params={"estado": "inexistente"}).status_code == 422
 
 
+@pytest.mark.parametrize(
+    "params", [{"limit": 0}, {"limit": -1}, {"limit": 100000}, {"offset": -5}]
+)
+def test_listado_rechaza_paginacion_fuera_de_rango(cliente_api, params):
+    assert cliente_api.get("/invoices", params=params).status_code == 422
+
+
 def test_fichero_original_recuperable(cliente_api, pdf_factura):
     creada = _subir(cliente_api, pdf_factura)
     respuesta = cliente_api.get(f"/invoices/{creada['id']}/file")

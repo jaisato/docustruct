@@ -14,20 +14,27 @@ Endpoints:
 * ``GET /health``: sonda de vida.
 
 Todos los endpoints salvo ``/health`` exigen ``Authorization: Bearer
-<DS_API_TOKEN>``.
+<DS_API_TOKEN>``. El token y el ``Content-Length`` se comprueban en el
+middleware ``GuardiaPeticiones`` antes de leer el cuerpo de la petición;
+``exigir_token`` queda como dependencia de defensa en profundidad.
 """
 
 import logging
 import secrets
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from docustruct import __version__
 from docustruct.api.diff import diferencias
@@ -45,6 +52,10 @@ logger = logging.getLogger(__name__)
 #: Sondas accesibles sin token; todo lo demás lo exige.
 _RUTAS_PUBLICAS = frozenset({"/health"})
 _esquema_bearer = HTTPBearer(auto_error=False)
+_MENSAJE_TOKEN = "Token de API ausente o no válido"
+#: Lo que puede ocupar la envoltura multipart (delimitadores y cabeceras de la
+#: parte) por encima de ``DS_MAX_UPLOAD_MB`` antes de rechazar por ``Content-Length``.
+_MARGEN_ENVOLTURA = 1024 * 1024
 
 #: Firmas (magic bytes) de los formatos que procesa el pipeline. El tipo se
 #: decide por el contenido: el MIME y la extensión que declara el cliente no
@@ -97,30 +108,111 @@ def get_db():
 SesionBD = Annotated[Session, Depends(get_db)]
 
 
+def _credencial_bearer(authorization: str | None) -> str | None:
+    """Credencial de ``Authorization: Bearer <token>``; None si falta o no es Bearer.
+
+    Mismo criterio que ``HTTPBearer(auto_error=False)``, para que el middleware y
+    la dependencia acepten exactamente las mismas cabeceras.
+    """
+    esquema, credencial = get_authorization_scheme_param(authorization)
+    if not credencial or esquema.lower() != "bearer":
+        return None
+    return credencial
+
+
+def _token_aceptado(credencial: str | None) -> bool:
+    """Política de acceso: sin token configurado solo pasa en ``dev``; si no, debe coincidir."""
+    ajustes = get_settings()
+    token = ajustes.api_token
+    if token is None:
+        return ajustes.environment == "dev"  # desarrollo sin token: ya se avisó al arrancar
+    return credencial is not None and secrets.compare_digest(
+        credencial.encode(), token.get_secret_value().encode()
+    )
+
+
+def _error_token() -> HTTPException:
+    return HTTPException(401, _MENSAJE_TOKEN, headers={"WWW-Authenticate": "Bearer"})
+
+
+def _error_tamano(content_length: str | None) -> HTTPException | None:
+    """413 si ``Content-Length`` anuncia más de lo admitido, sin leer nada del cuerpo.
+
+    Sin cabecera (``chunked``) o con un valor que no sea un entero no decide: el
+    servidor rechaza la cabecera malformada y la lectura por trozos de
+    ``subir_factura`` acota el cuerpo.
+    """
+    if content_length is None or not content_length.isdecimal():
+        return None
+    max_mb = get_settings().max_upload_mb
+    if int(content_length) > max_mb * 1024 * 1024 + _MARGEN_ENVOLTURA:
+        return HTTPException(413, f"La petición supera el máximo de {max_mb} MB")
+    return None
+
+
+def _ruta_peticion(scope: Scope) -> str:
+    """Ruta sin el ``root_path`` del montaje, tal y como la compara el router."""
+    ruta: str = scope["path"]
+    raiz: str = scope.get("root_path", "")
+    if raiz and ruta.startswith(raiz) and (len(ruta) == len(raiz) or ruta[len(raiz)] == "/"):
+        return ruta[len(raiz) :]
+    return ruta
+
+
 def exigir_token(
     request: Request,
     credenciales: Annotated[HTTPAuthorizationCredentials | None, Depends(_esquema_bearer)],
 ) -> None:
     """Dependencia global: exige ``Authorization: Bearer <DS_API_TOKEN>``.
 
-    Sin token configurado solo deja pasar en ``DS_ENVIRONMENT=dev``.
+    Sin token configurado solo deja pasar en ``DS_ENVIRONMENT=dev``. El
+    middleware ``GuardiaPeticiones`` aplica la misma política antes de leer el
+    cuerpo; esta dependencia queda como defensa en profundidad y declara el
+    esquema de seguridad en OpenAPI.
     """
     if getattr(request.scope.get("route"), "path", None) in _RUTAS_PUBLICAS:
         return
-    ajustes = get_settings()
-    token = ajustes.api_token
-    if token is None and ajustes.environment == "dev":
-        return  # desarrollo sin token: ya se avisó al arrancar
-    if (
-        token is None
-        or credenciales is None
-        or not secrets.compare_digest(
-            credenciales.credentials.encode(), token.get_secret_value().encode()
+    if not _token_aceptado(credenciales.credentials if credenciales else None):
+        raise _error_token()
+
+
+class GuardiaPeticiones:
+    """Middleware ASGI puro: autenticación y límite de tamaño sin tocar el cuerpo.
+
+    FastAPI parsea el multipart (``UploadFile``) antes de resolver las
+    dependencias, así que ``exigir_token`` llegaba cuando la subida entera ya se
+    había leído y volcado a un temporal. Aquí se responde con solo las
+    cabeceras, sin llamar nunca a ``receive``:
+
+    * 401, con la misma política y el mismo JSON que ``exigir_token``, si la ruta
+      no es pública y el token falta o no coincide;
+    * 413 si ``Content-Length`` supera ``DS_MAX_UPLOAD_MB`` más el margen de la
+      envoltura multipart. Los cuerpos ``chunked`` los sigue acotando la lectura
+      por trozos de ``subir_factura``.
+
+    Al no consumirse el cuerpo, uvicorn descarta lo que llegue tras la respuesta
+    y un cliente con ``Expect: 100-continue`` ni siquiera lo envía.
+    """
+
+    def __init__(self, app: ASGIApp, rutas_publicas: Iterable[str] = _RUTAS_PUBLICAS) -> None:
+        self.app = app
+        self.rutas_publicas = frozenset(rutas_publicas)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        cabeceras = Headers(scope=scope)
+        autorizada = _ruta_peticion(scope) in self.rutas_publicas or _token_aceptado(
+            _credencial_bearer(cabeceras.get("authorization"))
         )
-    ):
-        raise HTTPException(
-            401, "Token de API ausente o no válido", headers={"WWW-Authenticate": "Bearer"}
-        )
+        error = _error_tamano(cabeceras.get("content-length")) if autorizada else _error_token()
+        if error is None:
+            await self.app(scope, receive, send)
+            return
+        # El mismo manejador que usa FastAPI para HTTPException: mismo JSON y cabeceras.
+        respuesta = await http_exception_handler(Request(scope), error)
+        await respuesta(scope, receive, send)
 
 
 def _comprobar_autenticacion() -> None:
@@ -168,6 +260,18 @@ def create_app() -> FastAPI:
         description="Extracción estructurada de facturas españolas con VLM local",
         lifespan=_ciclo_vida,
         dependencies=[Depends(exigir_token)],
+    )
+    # Las páginas de documentación no son APIRoute y nunca pasaron por
+    # exigir_token: siguen siendo públicas, como hasta ahora.
+    documentacion = (
+        app.openapi_url,
+        app.docs_url,
+        app.redoc_url,
+        app.swagger_ui_oauth2_redirect_url,
+    )
+    app.add_middleware(
+        GuardiaPeticiones,
+        rutas_publicas=_RUTAS_PUBLICAS | {url for url in documentacion if url},
     )
 
     @app.get("/health")

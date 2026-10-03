@@ -169,10 +169,15 @@ revisión no tiene login propio: no la expongas sin un proxy con autenticación.
 
 **Autenticación de la API.** Todos los endpoints salvo `/health` exigen
 `Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
-(comparación en tiempo constante). La UI de revisión y el Space envían el token
-si tienen `DS_API_TOKEN` en su entorno. Sin token configurado, con
-`DS_ENVIRONMENT=production` (el valor que fija compose) la API no arranca; en
-`dev` avisa en el log y deja pasar las peticiones.
+(comparación en tiempo constante). La comprobación la hace un middleware ASGI
+con solo las cabeceras, antes de leer el cuerpo: una subida sin token recibe el
+401 sin que la API consuma ni guarde un byte del fichero (con
+`Expect: 100-continue`, como hace curl, el cliente ni siquiera lo envía). La
+dependencia de FastAPI repite la comprobación como defensa en profundidad. La
+UI de revisión y el Space envían el token si tienen `DS_API_TOKEN` en su
+entorno. Sin token configurado, con `DS_ENVIRONMENT=production` (el valor que
+fija compose) la API no arranca; en `dev` avisa en el log y deja pasar las
+peticiones.
 
 El esquema de la factura está versionado en
 [`schemas/factura.schema.json`](schemas/factura.schema.json)
@@ -215,12 +220,32 @@ cual; la inferencia se resuelve apuntando `DS_VLM_BASE_URL` a (a) un vLLM/Ollama
 en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
 (b) un proveedor API con visión OpenAI-compatible. `deploy-vps.yml` hace
 `docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
-`/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
-exponerla. Define en `/opt/docustruct/.env` claves propias para las variables
-obligatorias de compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica
-`POSTGRES_PASSWORD` al crear el volumen: si `pgdata` ya existe, cambia antes la
-clave del usuario
+`/health`. Pon la API tras Caddy/Traefik con TLS antes de exponerla (la
+autenticación ya la hace la API con el token Bearer). Define en
+`/opt/docustruct/.env` claves propias para las variables obligatorias de
+compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica `POSTGRES_PASSWORD` al
+crear el volumen: si `pgdata` ya existe, cambia antes la clave del usuario
 (`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
+
+El proxy debe limitar también el tamaño del cuerpo, además de la API: la API
+rechaza con 413 por `Content-Length` sin leer nada y corta por trozos las
+subidas `chunked`, pero el límite en el proxy evita que una conexión lenta o sin
+`Content-Length` ocupe el enlace. `DS_MAX_UPLOAD_MB` se mide en MiB y la API
+admite además 1 MiB de envoltura multipart; con el valor por defecto (20),
+Caddy queda así:
+
+```caddyfile
+# /etc/caddy/Caddyfile — TLS automático; max_size = DS_MAX_UPLOAD_MB + 1 MiB
+docustruct.example.com {
+    request_body {
+        max_size 21MiB
+    }
+    reverse_proxy 127.0.0.1:8040
+}
+```
+
+(En Traefik, el equivalente es el middleware `buffering` con
+`maxRequestBodyBytes: 22020096`.)
 
 **Hugging Face Space (demo pública):** `deploy-hf.yml` sincroniza `space/` con
 el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set
@@ -313,7 +338,9 @@ Los archivos normales mantienen sus claves `invoice_id/nombre`.
 El tipo del documento se detecta por su contenido (firma inicial): se aceptan
 PDF, PNG, JPEG, WebP y TIFF, y cualquier otra cosa se rechaza con 415 aunque el
 cliente declare otro MIME o extensión. Se guarda el MIME detectado, no el
-declarado. La subida se lee por bloques y se corta con 413 al superar
-`DS_MAX_UPLOAD_MB`. `GET /invoices/{id}/file` sirve el original siempre como
-adjunto (`Content-Disposition: attachment`) y con
+declarado. El tamaño se limita en dos capas: el middleware responde 413 por
+`Content-Length` (más 1 MiB de envoltura multipart) sin leer el cuerpo, y la
+subida se lee por bloques y se corta con 413 al superar `DS_MAX_UPLOAD_MB`
+(cuerpos `chunked` incluidos). `GET /invoices/{id}/file` sirve el original
+siempre como adjunto (`Content-Disposition: attachment`) y con
 `X-Content-Type-Options: nosniff`.

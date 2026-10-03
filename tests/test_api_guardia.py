@@ -1,0 +1,285 @@
+"""El middleware ``GuardiaPeticiones`` corta por cabeceras antes de leer el cuerpo.
+
+Los tests llaman a la aplicación ASGI directamente con un ``receive`` que falla
+si se invoca: así se demuestra que el 401 y el 413 salen sin consumir ni un
+byte de la subida.
+"""
+
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from docustruct.api.app import _MARGEN_ENVOLTURA, GuardiaPeticiones, create_app
+from docustruct.config import get_settings
+
+MULTIPART = "multipart/form-data; boundary=xx"
+
+
+def _scope(metodo: str, ruta: str, cabeceras: dict[str, str], root_path: str = "") -> dict:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": metodo,
+        "scheme": "http",
+        "path": ruta,
+        "raw_path": ruta.encode(),
+        "query_string": b"",
+        "root_path": root_path,
+        "headers": [(k.lower().encode(), v.encode()) for k, v in cabeceras.items()],
+        "client": ("127.0.0.1", 1234),
+        "server": ("127.0.0.1", 8040),
+    }
+
+
+async def _receive_prohibido() -> dict:
+    raise AssertionError("la respuesta debe salir sin leer el cuerpo")
+
+
+def _llamar(app, scope: dict, receive=_receive_prohibido) -> tuple[int, dict[str, str], bytes]:
+    """Ejecuta una petición ASGI y devuelve (estado, cabeceras, cuerpo)."""
+    estado: dict = {"cuerpo": b""}
+
+    async def send(mensaje: dict) -> None:
+        if mensaje["type"] == "http.response.start":
+            estado["status"] = mensaje["status"]
+            estado["headers"] = {k.decode(): v.decode() for k, v in mensaje["headers"]}
+        elif mensaje["type"] == "http.response.body":
+            estado["cuerpo"] += mensaje.get("body", b"")
+
+    asyncio.run(app(scope, receive, send))
+    return estado["status"], estado["headers"], estado["cuerpo"]
+
+
+class AppFalsa:
+    """App ASGI interna: registra si la llaman y lee el cuerpo entero."""
+
+    def __init__(self) -> None:
+        self.llamadas: list[str] = []
+        self.cuerpo = b""
+
+    async def __call__(self, scope, receive, send) -> None:
+        self.llamadas.append(scope["type"])
+        if scope["type"] != "http":
+            return
+        while True:
+            mensaje = await receive()
+            self.cuerpo += mensaje.get("body", b"")
+            if not mensaje.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+
+def _receive_con(cuerpo: bytes):
+    pendiente = [cuerpo]
+
+    async def receive() -> dict:
+        trozo = pendiente.pop() if pendiente else b""
+        return {"type": "http.request", "body": trozo, "more_body": bool(pendiente)}
+
+    return receive
+
+
+@pytest.fixture
+def subida_sin_token() -> dict:
+    """POST multipart de 5 MB sin cabecera Authorization."""
+    return _scope(
+        "POST",
+        "/invoices",
+        {"content-type": MULTIPART, "content-length": str(5 * 1024 * 1024)},
+    )
+
+
+def test_sin_token_responde_401_sin_leer_el_cuerpo(subida_sin_token):
+    estado, cabeceras, cuerpo = _llamar(create_app(), subida_sin_token)
+    assert estado == 401
+    assert cabeceras["www-authenticate"] == "Bearer"
+    assert cabeceras["content-type"] == "application/json"
+    assert json.loads(cuerpo) == {"detail": "Token de API ausente o no válido"}
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [
+        "Bearer token-incorrecto",
+        "Bearer {token}x",
+        "Bearer",
+        "Basic dXN1YXJpbzpjbGF2ZQ==",
+        "{token}",
+    ],
+)
+def test_token_incorrecto_responde_401_sin_leer_el_cuerpo(authorization, token_api):
+    scope = _scope(
+        "POST",
+        "/invoices",
+        {
+            "authorization": authorization.format(token=token_api),
+            "content-type": MULTIPART,
+            "content-length": "1024",
+        },
+    )
+    estado, cabeceras, _ = _llamar(create_app(), scope)
+    assert estado == 401
+    assert cabeceras["www-authenticate"] == "Bearer"
+
+
+def test_misma_respuesta_que_la_dependencia(subida_sin_token):
+    # El middleware y exigir_token (p. ej. en un GET sin cuerpo) producen el mismo 401.
+    _, cabeceras_mw, cuerpo_mw = _llamar(create_app(), subida_sin_token)
+    with TestClient(create_app()) as cliente:
+        respuesta = cliente.get("/invoices")
+    assert respuesta.status_code == 401
+    assert respuesta.json() == json.loads(cuerpo_mw)
+    assert respuesta.headers["www-authenticate"] == cabeceras_mw["www-authenticate"]
+
+
+def test_content_length_excesivo_responde_413_sin_leer_el_cuerpo(monkeypatch, token_api):
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    scope = _scope(
+        "POST",
+        "/invoices",
+        {
+            "authorization": f"Bearer {token_api}",
+            "content-type": MULTIPART,
+            "content-length": str(1024 * 1024 + _MARGEN_ENVOLTURA + 1),
+        },
+    )
+    estado, cabeceras, cuerpo = _llamar(create_app(), scope)
+    assert estado == 413
+    assert cabeceras["content-type"] == "application/json"
+    assert json.loads(cuerpo) == {"detail": "La petición supera el máximo de 1 MB"}
+
+
+def test_content_length_excesivo_tambien_en_rutas_publicas(monkeypatch):
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    scope = _scope("POST", "/health", {"content-length": str(3 * 1024 * 1024)})
+    estado, _, _ = _llamar(create_app(), scope)
+    assert estado == 413
+
+
+def test_sin_token_prevalece_sobre_el_tamano(monkeypatch):
+    # Un cliente sin token recibe 401 aunque además anuncie un cuerpo excesivo.
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    scope = _scope("POST", "/invoices", {"content-length": str(3 * 1024 * 1024)})
+    estado, _, _ = _llamar(create_app(), scope)
+    assert estado == 401
+
+
+def test_content_length_dentro_del_margen_llega_a_la_app(monkeypatch, token_api):
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    interna = AppFalsa()
+    scope = _scope(
+        "POST",
+        "/invoices",
+        {
+            "authorization": f"Bearer {token_api}",
+            "content-length": str(1024 * 1024 + _MARGEN_ENVOLTURA),
+        },
+    )
+    estado, _, _ = _llamar(GuardiaPeticiones(interna), scope, _receive_con(b"datos"))
+    assert estado == 200
+    assert interna.llamadas == ["http"]
+
+
+@pytest.mark.parametrize("content_length", [None, "no-es-un-numero", "-1", "1e9"])
+def test_sin_content_length_valido_no_decide(content_length, token_api):
+    # Cuerpos chunked o cabeceras malformadas: decide la lectura por trozos (o el servidor).
+    interna = AppFalsa()
+    cabeceras = {"authorization": f"Bearer {token_api}"}
+    if content_length is not None:
+        cabeceras["content-length"] = content_length
+    estado, _, _ = _llamar(
+        GuardiaPeticiones(interna), _scope("POST", "/invoices", cabeceras), _receive_con(b"x")
+    )
+    assert estado == 200
+
+
+def test_con_token_valido_la_app_lee_el_cuerpo(token_api):
+    interna = AppFalsa()
+    scope = _scope(
+        "POST",
+        "/invoices",
+        {"authorization": f"Bearer {token_api}", "content-type": MULTIPART, "content-length": "5"},
+    )
+    estado, _, cuerpo = _llamar(GuardiaPeticiones(interna), scope, _receive_con(b"datos"))
+    assert estado == 200
+    assert cuerpo == b"ok"
+    assert interna.cuerpo == b"datos"
+
+
+@pytest.mark.parametrize(
+    ("ruta", "root_path"),
+    [("/health", ""), ("/api/health", "/api")],
+)
+def test_ruta_publica_pasa_sin_token(ruta, root_path):
+    interna = AppFalsa()
+    estado, _, _ = _llamar(
+        GuardiaPeticiones(interna), _scope("GET", ruta, {}, root_path), _receive_con(b"")
+    )
+    assert estado == 200
+    assert interna.llamadas == ["http"]
+
+
+@pytest.mark.parametrize("ruta", ["/healthz", "/health/", "/api/health"])
+def test_ruta_parecida_a_la_publica_exige_token(ruta):
+    interna = AppFalsa()
+    estado, _, _ = _llamar(GuardiaPeticiones(interna), _scope("GET", ruta, {}))
+    assert estado == 401
+    assert interna.llamadas == []
+
+
+def test_desarrollo_sin_token_deja_pasar(monkeypatch):
+    monkeypatch.setenv("DS_API_TOKEN", "")
+    get_settings.cache_clear()
+    interna = AppFalsa()
+    estado, _, _ = _llamar(
+        GuardiaPeticiones(interna), _scope("POST", "/invoices", {}), _receive_con(b"x")
+    )
+    assert estado == 200
+
+
+def test_produccion_con_token_lo_exige(monkeypatch, token_api):
+    monkeypatch.setenv("DS_ENVIRONMENT", "production")
+    get_settings.cache_clear()
+    interna = AppFalsa()
+    guardia = GuardiaPeticiones(interna)
+    assert _llamar(guardia, _scope("GET", "/invoices", {}))[0] == 401
+    autorizado = {"authorization": f"Bearer {token_api}"}
+    assert _llamar(guardia, _scope("GET", "/invoices", autorizado), _receive_con(b""))[0] == 200
+
+
+def test_otros_tipos_de_scope_pasan_de_largo():
+    interna = AppFalsa()
+    asyncio.run(GuardiaPeticiones(interna)({"type": "lifespan"}, _receive_prohibido, None))
+    assert interna.llamadas == ["lifespan"]
+
+
+# --- Integración con TestClient: el flujo completo sigue igual --------------
+
+
+def test_health_y_documentacion_siguen_publicas():
+    with TestClient(create_app()) as cliente:
+        assert cliente.get("/health").status_code == 200
+        assert cliente.get("/openapi.json").status_code == 200
+        assert cliente.get("/docs").status_code == 200
+
+
+def test_subida_con_content_length_excesivo_da_413_antes_de_leer(monkeypatch, token_api):
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    grande = b"%PDF-" + b"0" * (3 * 1024 * 1024)
+    with TestClient(create_app(), headers={"Authorization": f"Bearer {token_api}"}) as cliente:
+        respuesta = cliente.post(
+            "/invoices", files={"file": ("grande.pdf", grande, "application/pdf")}
+        )
+        assert respuesta.status_code == 413
+        # Mensaje del middleware, no el de la lectura por trozos de subir_factura.
+        assert respuesta.json()["detail"] == "La petición supera el máximo de 1 MB"
+        assert cliente.get("/invoices").json()["total"] == 0

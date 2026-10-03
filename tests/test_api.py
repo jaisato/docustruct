@@ -175,6 +175,8 @@ def test_mime_declarado_falso_da_415(cliente_api):
 
 
 def test_subida_demasiado_grande_da_413(monkeypatch, cliente_api):
+    # Supera el límite por poco: pasa el filtro de Content-Length del middleware
+    # (margen para la envoltura multipart) y la corta la lectura por trozos.
     monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
     get_settings.cache_clear()
     grande = b"%PDF-" + b"0" * (1024 * 1024)
@@ -182,6 +184,7 @@ def test_subida_demasiado_grande_da_413(monkeypatch, cliente_api):
         "/invoices", files={"file": ("grande.pdf", grande, "application/pdf")}
     )
     assert respuesta.status_code == 413
+    assert respuesta.json()["detail"] == "El fichero supera el máximo de 1 MB"
     assert cliente_api.get("/invoices").json()["total"] == 0
 
 

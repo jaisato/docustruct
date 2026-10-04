@@ -29,10 +29,12 @@ WORKDIR /app
 COPY --chown=appuser:appuser evals ./evals
 RUN mkdir -p /app/data && chown -R appuser:appuser /app
 
-USER appuser
+# UID numérico: un orquestador puede comprobar que no es root sin resolver el nombre.
+USER 1000:1000
 EXPOSE 8040 7861
 
+# Forma exec: si la petición falla, python termina con código 1 y la sonda falla.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD python -c "import httpx; httpx.get('http://localhost:8040/health', timeout=4).raise_for_status()" || exit 1
+  CMD ["python", "-c", "import httpx; httpx.get('http://localhost:8040/health', timeout=4).raise_for_status()"]
 
 CMD ["uvicorn", "docustruct.api.app:app", "--host", "0.0.0.0", "--port", "8040"]

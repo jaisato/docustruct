@@ -169,8 +169,15 @@ revisión no tiene login propio: no la expongas sin un proxy con autenticación.
 
 **Autenticación de la API.** Todos los endpoints salvo `/health` exigen
 `Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
-(comparación en tiempo constante). La UI de revisión y el Space envían el token
-si tienen `DS_API_TOKEN` en su entorno. Sin token configurado, con
+(comparación en tiempo constante). La comprobación la hace un middleware ASGI
+con solo las cabeceras, antes de leer el cuerpo: una subida sin token recibe el
+401 sin que la aplicación lea ni guarde nada del fichero, y la respuesta lleva
+`Connection: close` para que uvicorn cierre la conexión en vez de seguir
+recibiendo (y descartando) el resto del cuerpo anunciado. Con
+`Expect: 100-continue`, como hace curl con los cuerpos grandes, el cliente ni
+siquiera lo envía. La dependencia de FastAPI repite la comprobación como
+defensa en profundidad. La UI de revisión y el Space envían el token si tienen
+`DS_API_TOKEN` en su entorno. Sin token configurado, con
 `DS_ENVIRONMENT=production` (el valor que fija compose) la API no arranca; en
 `dev` avisa en el log y deja pasar las peticiones.
 
@@ -221,6 +228,26 @@ obligatorias de compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica
 `POSTGRES_PASSWORD` al crear el volumen: si `pgdata` ya existe, cambia antes la
 clave del usuario
 (`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
+
+El proxy debe limitar también el tamaño del cuerpo, además de la API: la API
+responde 413 sin leer nada si `Content-Length` supera el límite y, si no lo
+anuncia (`chunked`), en cuanto lo recibido lo supera, pero el proxy corta antes
+y evita que una conexión lenta ocupe el enlace. `DS_MAX_UPLOAD_MB` se mide en
+MiB y la API admite además 1 MiB de envoltura multipart; con el valor por
+defecto (20), Caddy queda así:
+
+```caddyfile
+# /etc/caddy/Caddyfile — TLS automático; max_size = DS_MAX_UPLOAD_MB + 1 MiB
+docustruct.example.com {
+    request_body {
+        max_size 21MiB
+    }
+    reverse_proxy 127.0.0.1:8040
+}
+```
+
+(En Traefik, el equivalente es el middleware `buffering` con
+`maxRequestBodyBytes: 22020096`.)
 
 **Hugging Face Space (demo pública):** `deploy-hf.yml` sincroniza `space/` con
 el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set
@@ -313,7 +340,12 @@ Los archivos normales mantienen sus claves `invoice_id/nombre`.
 El tipo del documento se detecta por su contenido (firma inicial): se aceptan
 PDF, PNG, JPEG, WebP y TIFF, y cualquier otra cosa se rechaza con 415 aunque el
 cliente declare otro MIME o extensión. Se guarda el MIME detectado, no el
-declarado. La subida se lee por bloques y se corta con 413 al superar
-`DS_MAX_UPLOAD_MB`. `GET /invoices/{id}/file` sirve el original siempre como
-adjunto (`Content-Disposition: attachment`) y con
-`X-Content-Type-Options: nosniff`.
+declarado. El tamaño se limita en dos capas. El middleware acota el cuerpo de
+cualquier petición, `DS_MAX_UPLOAD_MB` más 1 MiB de envoltura multipart en
+`POST /invoices` y 1 MiB en el resto (el único otro cuerpo es el JSON de la
+revisión): responde 413 sin leer nada si `Content-Length` supera el límite y,
+si no lo anuncia (`chunked`) o no coincide con lo que llega, en cuanto lo
+recibido lo supera. Después, `subir_factura` comprueba el tamaño exacto del
+fichero y responde 413 si pasa de `DS_MAX_UPLOAD_MB`.
+`GET /invoices/{id}/file` sirve el original siempre como adjunto
+(`Content-Disposition: attachment`) y con `X-Content-Type-Options: nosniff`.

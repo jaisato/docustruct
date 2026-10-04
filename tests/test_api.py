@@ -174,7 +174,43 @@ def test_mime_declarado_falso_da_415(cliente_api):
     assert cliente_api.get("/invoices").json()["total"] == 0
 
 
+def _multipart(contenido: bytes) -> bytes:
+    """Cuerpo multipart (boundary ``xx``) con ``contenido`` como parte ``file``."""
+    return (
+        b'--xx\r\nContent-Disposition: form-data; name="file"; filename="factura.pdf"\r\n'
+        b"Content-Type: application/pdf\r\n\r\n" + contenido + b"\r\n--xx--\r\n"
+    )
+
+
+def _subir_chunked(cliente_api, cuerpo: bytes):
+    # Con un iterador, httpx manda Transfer-Encoding: chunked y no Content-Length.
+    return cliente_api.post(
+        "/invoices",
+        content=iter([cuerpo]),
+        headers={"Content-Type": "multipart/form-data; boundary=xx"},
+    )
+
+
+def test_subida_chunked_sin_content_length(cliente_api, pdf_factura):
+    respuesta = _subir_chunked(cliente_api, _multipart(pdf_factura))
+    assert respuesta.status_code == 201, respuesta.text
+    assert cliente_api.get("/invoices").json()["total"] == 1
+
+
+def test_subida_chunked_excesiva_da_413(monkeypatch, cliente_api):
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    respuesta = _subir_chunked(cliente_api, _multipart(b"%PDF-" + b"0" * (3 * 1024 * 1024)))
+    assert respuesta.status_code == 413
+    # El corte del middleware (lo recibido supera el límite), no el de subir_factura.
+    assert respuesta.json()["detail"] == "La petición supera el máximo de 1 MB"
+    assert respuesta.headers["connection"] == "close"
+    assert cliente_api.get("/invoices").json()["total"] == 0
+
+
 def test_subida_demasiado_grande_da_413(monkeypatch, cliente_api):
+    # Supera el límite por poco: pasa los del middleware (que dejan margen para la
+    # envoltura multipart) y la corta la comprobación exacta de subir_factura.
     monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
     get_settings.cache_clear()
     grande = b"%PDF-" + b"0" * (1024 * 1024)
@@ -182,6 +218,7 @@ def test_subida_demasiado_grande_da_413(monkeypatch, cliente_api):
         "/invoices", files={"file": ("grande.pdf", grande, "application/pdf")}
     )
     assert respuesta.status_code == 413
+    assert respuesta.json()["detail"] == "El fichero supera el máximo de 1 MB"
     assert cliente_api.get("/invoices").json()["total"] == 0
 
 

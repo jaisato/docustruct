@@ -215,7 +215,8 @@ documentos reales anonimizados + subconjuntos de FATURA/SROIE/CORD.
 cual; la inferencia se resuelve apuntando `DS_VLM_BASE_URL` a (a) un vLLM/Ollama
 en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
 (b) un proveedor API con visión OpenAI-compatible. Pon la API tras
-Caddy/Traefik con TLS y auth básica antes de exponerla.
+Caddy/Traefik con TLS antes de exponerla (la autenticación ya la hace la API
+con el token Bearer).
 
 *Imagen.* `api`, `worker` y `review-ui` usan la misma imagen,
 `ghcr.io/jaisato/docustruct:${IMAGE_TAG:-latest}`. En local `make up`

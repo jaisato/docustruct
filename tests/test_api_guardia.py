@@ -2,7 +2,8 @@
 
 Los tests llaman a la aplicación ASGI directamente con un ``receive`` que falla
 si se invoca: así se demuestra que el 401 y el 413 salen sin consumir ni un
-byte de la subida.
+byte de la subida. Con ``CuerpoPorTrozos`` se mide cuánto se lee de un cuerpo
+sin ``Content-Length`` antes del 413.
 """
 
 import asyncio
@@ -11,10 +12,20 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from docustruct.api.app import _MARGEN_ENVOLTURA, GuardiaPeticiones, create_app
+from docustruct.api.app import (
+    _MARGEN_ENVOLTURA,
+    _MAX_CUERPO_MB,
+    GuardiaPeticiones,
+    create_app,
+)
 from docustruct.config import get_settings
 
 MULTIPART = "multipart/form-data; boundary=xx"
+MIB = 1024 * 1024
+INICIO_MULTIPART = (
+    b'--xx\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n'
+    b"Content-Type: application/pdf\r\n\r\n%PDF-"
+)
 
 
 def _scope(metodo: str, ruta: str, cabeceras: dict[str, str], root_path: str = "") -> dict:
@@ -83,6 +94,32 @@ def _receive_con(cuerpo: bytes):
     return receive
 
 
+class CuerpoPorTrozos:
+    """``receive`` que entrega ``inicio`` y después ``mib`` MiB en trozos de 64 KiB.
+
+    Cuenta lo entregado, que es lo que la app ha leído al responder.
+    """
+
+    TROZO = 64 * 1024
+
+    def __init__(self, inicio: bytes, mib: int) -> None:
+        self._trozos = [inicio, *[b"0" * self.TROZO] * (mib * MIB // self.TROZO)]
+        self._siguiente = 0
+        self.entregados = 0
+
+    async def __call__(self) -> dict:
+        if self._siguiente == len(self._trozos):
+            return {"type": "http.disconnect"}
+        trozo = self._trozos[self._siguiente]
+        self._siguiente += 1
+        self.entregados += len(trozo)
+        return {
+            "type": "http.request",
+            "body": trozo,
+            "more_body": self._siguiente < len(self._trozos),
+        }
+
+
 @pytest.fixture
 def subida_sin_token() -> dict:
     """POST multipart de 5 MB sin cabecera Authorization."""
@@ -98,6 +135,8 @@ def test_sin_token_responde_401_sin_leer_el_cuerpo(subida_sin_token):
     assert estado == 401
     assert cabeceras["www-authenticate"] == "Bearer"
     assert cabeceras["content-type"] == "application/json"
+    # Sin ella, uvicorn recibiría y descartaría los 5 MB para reutilizar la conexión.
+    assert cabeceras["connection"] == "close"
     assert json.loads(cuerpo) == {"detail": "Token de API ausente o no válido"}
 
 
@@ -151,7 +190,78 @@ def test_content_length_excesivo_responde_413_sin_leer_el_cuerpo(monkeypatch, to
     estado, cabeceras, cuerpo = _llamar(create_app(), scope)
     assert estado == 413
     assert cabeceras["content-type"] == "application/json"
+    assert cabeceras["connection"] == "close"
     assert json.loads(cuerpo) == {"detail": "La petición supera el máximo de 1 MB"}
+
+
+def test_revision_con_content_length_excesivo_da_413_sin_leer_el_cuerpo(token_api):
+    # Fuera de /invoices el único cuerpo es el JSON de la revisión: límite propio.
+    scope = _scope(
+        "POST",
+        "/invoices/x/review",
+        {
+            "authorization": f"Bearer {token_api}",
+            "content-type": "application/json",
+            "content-length": str(_MAX_CUERPO_MB * MIB + 1),
+        },
+    )
+    estado, _, cuerpo = _llamar(create_app(), scope)
+    assert estado == 413
+    assert json.loads(cuerpo) == {"detail": f"La petición supera el máximo de {_MAX_CUERPO_MB} MB"}
+
+
+@pytest.mark.parametrize(
+    ("ruta", "tipo", "inicio", "limite"),
+    [
+        ("/invoices", MULTIPART, INICIO_MULTIPART, MIB + _MARGEN_ENVOLTURA),
+        ("/invoices/x/review", "application/json", b'{"notas": "', _MAX_CUERPO_MB * MIB),
+    ],
+    ids=["subida", "revision"],
+)
+def test_cuerpo_chunked_se_corta_al_superar_el_limite(
+    monkeypatch, token_api, ruta, tipo, inicio, limite
+):
+    # Sin Content-Length nada se decide por cabeceras: el 413 llega en cuanto lo
+    # leído supera el límite, no después de recibir (y volcar a disco o a
+    # memoria) los 50 MiB.
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    cuerpo = CuerpoPorTrozos(inicio, mib=50)
+    scope = _scope(
+        "POST",
+        ruta,
+        {
+            "authorization": f"Bearer {token_api}",
+            "content-type": tipo,
+            "transfer-encoding": "chunked",
+        },
+    )
+    estado, cabeceras, respuesta = _llamar(create_app(), scope, cuerpo)
+    assert estado == 413
+    assert json.loads(respuesta) == {"detail": "La petición supera el máximo de 1 MB"}
+    assert cabeceras["connection"] == "close"
+    assert limite < cuerpo.entregados <= limite + CuerpoPorTrozos.TROZO
+
+
+def test_content_length_que_no_coincide_con_el_cuerpo_no_evita_el_corte(monkeypatch, token_api):
+    # Content-Length: 10 junto a Transfer-Encoding: chunked (h11 lee el chunked):
+    # la cabecera pasa el filtro, pero lo que se cuenta es lo que llega.
+    monkeypatch.setenv("DS_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+    cuerpo = CuerpoPorTrozos(INICIO_MULTIPART, mib=50)
+    scope = _scope(
+        "POST",
+        "/invoices",
+        {
+            "authorization": f"Bearer {token_api}",
+            "content-type": MULTIPART,
+            "content-length": "10",
+            "transfer-encoding": "chunked",
+        },
+    )
+    estado, _, _ = _llamar(create_app(), scope, cuerpo)
+    assert estado == 413
+    assert cuerpo.entregados <= MIB + _MARGEN_ENVOLTURA + CuerpoPorTrozos.TROZO
 
 
 def test_content_length_excesivo_tambien_en_rutas_publicas(monkeypatch):
@@ -190,7 +300,8 @@ def test_content_length_dentro_del_margen_llega_a_la_app(monkeypatch, token_api)
 
 @pytest.mark.parametrize("content_length", [None, "no-es-un-numero", "-1", "1e9"])
 def test_sin_content_length_valido_no_decide(content_length, token_api):
-    # Cuerpos chunked o cabeceras malformadas: decide la lectura por trozos (o el servidor).
+    # Cuerpos chunked o cabeceras malformadas: no decide la cabecera, sino lo que
+    # llega (o el servidor, que rechaza las malformadas).
     interna = AppFalsa()
     cabeceras = {"authorization": f"Bearer {token_api}"}
     if content_length is not None:

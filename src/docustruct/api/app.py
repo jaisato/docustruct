@@ -14,8 +14,9 @@ Endpoints:
 * ``GET /health``: sonda de vida.
 
 Todos los endpoints salvo ``/health`` exigen ``Authorization: Bearer
-<DS_API_TOKEN>``. El token y el ``Content-Length`` se comprueban en el
-middleware ``GuardiaPeticiones`` antes de leer el cuerpo de la petición;
+<DS_API_TOKEN>``. El middleware ``GuardiaPeticiones`` comprueba el token y el
+``Content-Length`` antes de leer el cuerpo de la petición y corta con 413 en
+cuanto lo recibido supera el límite de la ruta (cuerpos ``chunked`` incluidos);
 ``exigir_token`` queda como dependencia de defensa en profundidad.
 """
 
@@ -34,7 +35,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from docustruct import __version__
 from docustruct.api.diff import diferencias
@@ -53,9 +54,15 @@ logger = logging.getLogger(__name__)
 _RUTAS_PUBLICAS = frozenset({"/health"})
 _esquema_bearer = HTTPBearer(auto_error=False)
 _MENSAJE_TOKEN = "Token de API ausente o no válido"
+#: Rutas que reciben documentos en multipart (``subir_factura``): su cuerpo puede
+#: ocupar ``DS_MAX_UPLOAD_MB`` más la envoltura.
+_RUTAS_SUBIDA = frozenset({"/invoices"})
 #: Lo que puede ocupar la envoltura multipart (delimitadores y cabeceras de la
-#: parte) por encima de ``DS_MAX_UPLOAD_MB`` antes de rechazar por ``Content-Length``.
+#: parte) por encima de ``DS_MAX_UPLOAD_MB``.
 _MARGEN_ENVOLTURA = 1024 * 1024
+#: Límite del cuerpo en el resto de rutas, en MB: el único que reciben es el JSON
+#: de la revisión, que con la factura completa ocupa unos pocos KB.
+_MAX_CUERPO_MB = 1
 
 #: Firmas (magic bytes) de los formatos que procesa el pipeline. El tipo se
 #: decide por el contenido: el MIME y la extensión que declara el cliente no
@@ -135,19 +142,60 @@ def _error_token() -> HTTPException:
     return HTTPException(401, _MENSAJE_TOKEN, headers={"WWW-Authenticate": "Bearer"})
 
 
-def _error_tamano(content_length: str | None) -> HTTPException | None:
-    """413 si ``Content-Length`` anuncia más de lo admitido, sin leer nada del cuerpo.
+def _error_tamano(max_mb: int) -> HTTPException:
+    """413 por cuerpo excesivo, con ``Connection: close`` para no leer el resto."""
+    return HTTPException(
+        413, f"La petición supera el máximo de {max_mb} MB", headers={"Connection": "close"}
+    )
 
-    Sin cabecera (``chunked``) o con un valor que no sea un entero no decide: el
-    servidor rechaza la cabecera malformada y la lectura por trozos de
-    ``subir_factura`` acota el cuerpo.
+
+def _limite_cuerpo(ruta: str, rutas_subida: frozenset[str]) -> tuple[int, int]:
+    """Bytes de cuerpo que admite ``ruta`` y los MB que anuncia su 413.
+
+    Las subidas admiten ``DS_MAX_UPLOAD_MB`` más la envoltura multipart (el
+    tamaño exacto del fichero lo comprueba después ``subir_factura``); el resto
+    de rutas, ``_MAX_CUERPO_MB``.
     """
-    if content_length is None or not content_length.isdecimal():
-        return None
-    max_mb = get_settings().max_upload_mb
-    if int(content_length) > max_mb * 1024 * 1024 + _MARGEN_ENVOLTURA:
-        return HTTPException(413, f"La petición supera el máximo de {max_mb} MB")
-    return None
+    if ruta in rutas_subida:
+        max_mb = get_settings().max_upload_mb
+        return max_mb * 1024 * 1024 + _MARGEN_ENVOLTURA, max_mb
+    return _MAX_CUERPO_MB * 1024 * 1024, _MAX_CUERPO_MB
+
+
+def _content_length_excesivo(content_length: str | None, limite: int) -> bool:
+    """``Content-Length`` anuncia más de ``limite`` bytes.
+
+    Sin cabecera (``chunked``) o con un valor que no es un entero no decide: el
+    servidor rechaza la cabecera malformada y ``_receive_acotado`` cuenta lo que
+    llega de verdad.
+    """
+    return (
+        content_length is not None and content_length.isdecimal() and int(content_length) > limite
+    )
+
+
+def _receive_acotado(receive: Receive, limite: int, max_mb: int) -> Receive:
+    """``receive`` que lanza el 413 en cuanto el cuerpo recibido supera ``limite``.
+
+    Cubre lo que ``Content-Length`` no puede: un cuerpo ``chunked`` (sin la
+    cabecera) o uno que no coincide con lo que anuncia. Starlette vuelca la
+    parte de fichero del multipart a un temporal antes de que ``subir_factura``
+    lea nada, y la revisión carga el JSON entero en memoria: sin este corte, el
+    tamaño solo se comprobaría con el cuerpo ya recibido. FastAPI deja pasar el
+    ``HTTPException`` que salga al leer el cuerpo y lo responde su manejador.
+    """
+    recibidos = 0
+
+    async def receive_acotado() -> Message:
+        nonlocal recibidos
+        mensaje = await receive()
+        if mensaje["type"] == "http.request":
+            recibidos += len(mensaje.get("body", b""))
+            if recibidos > limite:
+                raise _error_tamano(max_mb)
+        return mensaje
+
+    return receive_acotado
 
 
 def _ruta_peticion(scope: Scope) -> str:
@@ -177,39 +225,57 @@ def exigir_token(
 
 
 class GuardiaPeticiones:
-    """Middleware ASGI puro: autenticación y límite de tamaño sin tocar el cuerpo.
+    """Middleware ASGI puro: autenticación y límite del cuerpo antes de leerlo.
 
-    FastAPI parsea el multipart (``UploadFile``) antes de resolver las
-    dependencias, así que ``exigir_token`` llegaba cuando la subida entera ya se
-    había leído y volcado a un temporal. Aquí se responde con solo las
-    cabeceras, sin llamar nunca a ``receive``:
+    FastAPI lee el cuerpo (multipart o JSON) antes de resolver las
+    dependencias, así que ``exigir_token`` y el límite de ``subir_factura`` solo
+    actúan con la petición ya recibida entera. Aquí:
 
     * 401, con la misma política y el mismo JSON que ``exigir_token``, si la ruta
-      no es pública y el token falta o no coincide;
-    * 413 si ``Content-Length`` supera ``DS_MAX_UPLOAD_MB`` más el margen de la
-      envoltura multipart. Los cuerpos ``chunked`` los sigue acotando la lectura
-      por trozos de ``subir_factura``.
+      no es pública y el token falta o no coincide, sin llamar a ``receive``;
+    * 413, también sin llamar a ``receive``, si ``Content-Length`` supera el
+      límite de la ruta (``_limite_cuerpo``);
+    * 413 en cuanto lo recibido supera ese límite (``_receive_acotado``), que es
+      lo que acota los cuerpos ``chunked`` o con un ``Content-Length`` que miente.
 
-    Al no consumirse el cuerpo, uvicorn descarta lo que llegue tras la respuesta
-    y un cliente con ``Expect: 100-continue`` ni siquiera lo envía.
+    Los 401 y 413 llevan ``Connection: close``: sin ella, uvicorn mantiene la
+    conexión y, para reutilizarla, recibe y descarta todo el cuerpo anunciado.
+    Un cliente con ``Expect: 100-continue`` ni siquiera lo envía: uvicorn solo
+    manda el ``100 Continue`` cuando la app llama a ``receive``.
     """
 
-    def __init__(self, app: ASGIApp, rutas_publicas: Iterable[str] = _RUTAS_PUBLICAS) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        rutas_publicas: Iterable[str] = _RUTAS_PUBLICAS,
+        rutas_subida: Iterable[str] = _RUTAS_SUBIDA,
+    ) -> None:
         self.app = app
         self.rutas_publicas = frozenset(rutas_publicas)
+        self.rutas_subida = frozenset(rutas_subida)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        ruta = _ruta_peticion(scope)
         cabeceras = Headers(scope=scope)
-        autorizada = _ruta_peticion(scope) in self.rutas_publicas or _token_aceptado(
+        autorizada = ruta in self.rutas_publicas or _token_aceptado(
             _credencial_bearer(cabeceras.get("authorization"))
         )
-        error = _error_tamano(cabeceras.get("content-length")) if autorizada else _error_token()
-        if error is None:
-            await self.app(scope, receive, send)
+        if not autorizada:
+            await self._rechazar(_error_token(), scope, receive, send)
             return
+        limite, max_mb = _limite_cuerpo(ruta, self.rutas_subida)
+        if _content_length_excesivo(cabeceras.get("content-length"), limite):
+            await self._rechazar(_error_tamano(max_mb), scope, receive, send)
+            return
+        await self.app(scope, _receive_acotado(receive, limite, max_mb), send)
+
+    @staticmethod
+    async def _rechazar(error: HTTPException, scope: Scope, receive: Receive, send: Send) -> None:
+        """Responde ``error`` sin haber leído el cuerpo y cierra la conexión."""
+        error.headers = {**(error.headers or {}), "Connection": "close"}
         # El mismo manejador que usa FastAPI para HTTPException: mismo JSON y cabeceras.
         respuesta = await http_exception_handler(Request(scope), error)
         await respuesta(scope, receive, send)

@@ -1,15 +1,18 @@
-# Publicación y despliegue. Con cada tag v* construye la imagen y la publica en
-# GHCR (ghcr.io/jaisato/docustruct:<version> y :latest) y a continuación
-# despliega esa misma versión en el VPS con el workflow reutilizable de
-# jaisato/.github: ssh nativo, `docker compose pull && up -d`, comprobación de
-# /health con reintentos y vuelta a la imagen anterior si no responde. A mano
-# (workflow_dispatch) despliega una etiqueta ya publicada sin reconstruir nada
-# (útil para volver a una versión anterior).
+# Publicación y despliegue. Con cada tag v* construye la imagen, la publica en
+# GHCR (ghcr.io/jaisato/docustruct:<version>, y :latest si la versión es
+# estable) y, si es estable, despliega esa misma versión en el VPS con el
+# workflow reutilizable de jaisato/.github: ssh nativo, `docker compose pull &&
+# up -d` de api, worker y review-ui, comprobación de /health con reintentos y
+# vuelta a la imagen anterior si no responde. Una pre-release (v1.3.0-rc.1) se
+# publica, pero ni mueve :latest ni se despliega sola. A mano
+# (workflow_dispatch, lanzado desde un tag v*) despliega una etiqueta ya
+# publicada sin reconstruir nada: una pre-release o una versión anterior.
 #
 # La etiqueta llega al compose del VPS como IMAGE_TAG
 # (image: ghcr.io/jaisato/docustruct:${IMAGE_TAG:-latest}).
-# Secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY y DEPLOY_HOST_KEY
-# (huella del servidor: `ssh-keyscan -t ed25519 <host>`); ver README.
+# Secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY y DEPLOY_HOST_KEY (huella
+# del servidor: `ssh-keyscan -t ed25519 <host>`), como secretos del environment
+# production limitado a tags v*; ver README.
 name: docker
 
 on:
@@ -18,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Etiqueta ya publicada en GHCR a desplegar (p. ej. 1.2.0 o latest)"
+        description: "Etiqueta ya publicada en GHCR a desplegar (p. ej. 1.2.0, 1.3.0-rc.1 o latest)"
         required: true
         default: latest
 
@@ -36,6 +39,8 @@ jobs:
     outputs:
       # Semver sin la "v" (v1.2.0 -> 1.2.0): la etiqueta que despliega `deploy`.
       version: ${{ steps.meta.outputs.version }}
+      # Una pre-release semver lleva guion (1.3.0-rc.1): no se despliega sola.
+      prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,9 +58,10 @@ jobs:
         id: meta
         with:
           images: ghcr.io/${{ github.repository }}
+          # Con el flavor por defecto (latest=auto), type=semver añade :latest
+          # solo a las versiones estables: una pre-release no lo mueve.
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -68,18 +74,29 @@ jobs:
 
   deploy:
     needs: build-push
-    # Tras publicar la imagen; a mano, aunque build-push se haya saltado.
-    if: ${{ !cancelled() && (needs.build-push.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    # Con un tag, tras publicar la imagen y solo si la versión es estable; a mano,
+    # siempre (build-push se salta).
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch'
+      || (needs.build-push.result == 'success' && needs.build-push.outputs.prerelease == 'false')) }}
     permissions: {}
     uses: jaisato/.github/.github/workflows/deploy-vps.yml@main
     with:
       image: ghcr.io/jaisato/docustruct
       tag: ${{ inputs.tag || needs.build-push.outputs.version }}
       compose-path: /opt/docustruct
+      # Solo la aplicación: el pull, el up y el rollback tocan estos servicios
+      # (up arranca igualmente sus dependencias si están paradas). Redis,
+      # PostgreSQL y MinIO no cambian de imagen con cada versión.
+      services: api worker review-ui
       # La API escucha en 127.0.0.1:8040 del VPS (API_BIND_ADDRESS); el curl se
-      # hace desde el propio VPS, no hace falta URL pública.
+      # hace desde el propio VPS, no hace falta URL pública. Solo comprueba la
+      # API: si el worker o la UI no arrancan, el despliegue se da por bueno.
       health-url: http://localhost:8040/health
       environment: production
+    # Con los DEPLOY_* como secretos del environment production (recomendado),
+    # el job reutilizable, que corre en ese environment, usa esos y no los que se
+    # pasan aquí, que quedan vacíos.
     secrets:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}

@@ -17,9 +17,12 @@ RUN python -m venv /opt/venv \
 # ============================================================
 FROM python:3.12-slim
 
+# DS_ENVIRONMENT=production: sin DS_API_TOKEN la API no arranca. Para probar la
+# imagen sin token, -e DS_ENVIRONMENT=dev (ver README > Despliegue a producción).
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    DS_ENVIRONMENT=production
 
 RUN useradd --create-home --uid 1000 appuser
 COPY --from=builder /opt/venv /opt/venv

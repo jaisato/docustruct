@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
@@ -36,6 +36,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.websockets import WebSocketClose
 
 from docustruct import __version__
 from docustruct.api.diff import diferencias
@@ -232,7 +233,9 @@ class GuardiaPeticiones:
     actúan con la petición ya recibida entera. Aquí:
 
     * 401, con la misma política y el mismo JSON que ``exigir_token``, si la ruta
-      no es pública y el token falta o no coincide, sin llamar a ``receive``;
+      no es pública y el token falta o no coincide, sin llamar a ``receive``. Un
+      WebSocket sin token se cierra con 1008 antes del handshake (el servidor
+      responde 403);
     * 413, también sin llamar a ``receive``, si ``Content-Length`` supera el
       límite de la ruta (``_limite_cuerpo``);
     * 413 en cuanto lo recibido supera ese límite (``_receive_acotado``), que es
@@ -255,7 +258,7 @@ class GuardiaPeticiones:
         self.rutas_subida = frozenset(rutas_subida)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):  # lifespan
             await self.app(scope, receive, send)
             return
         ruta = _ruta_peticion(scope)
@@ -263,6 +266,13 @@ class GuardiaPeticiones:
         autorizada = ruta in self.rutas_publicas or _token_aceptado(
             _credencial_bearer(cabeceras.get("authorization"))
         )
+        if scope["type"] == "websocket":
+            if autorizada:
+                await self.app(scope, receive, send)
+            else:
+                cierre = WebSocketClose(code=status.WS_1008_POLICY_VIOLATION)
+                await cierre(scope, receive, send)
+            return
         if not autorizada:
             await self._rechazar(_error_token(), scope, receive, send)
             return

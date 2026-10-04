@@ -11,6 +11,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from docustruct.api.app import (
     _MARGEN_ENVOLTURA,
@@ -118,6 +119,14 @@ class CuerpoPorTrozos:
             "body": trozo,
             "more_body": self._siguiente < len(self._trozos),
         }
+
+
+def _app_sin_guardia():
+    """La app real sin ``GuardiaPeticiones``: solo queda la dependencia ``exigir_token``."""
+    app = create_app()
+    # La pila de middlewares se construye en la primera petición.
+    app.user_middleware = [m for m in app.user_middleware if m.cls is not GuardiaPeticiones]
+    return app
 
 
 @pytest.fixture
@@ -366,10 +375,82 @@ def test_produccion_con_token_lo_exige(monkeypatch, token_api):
     assert _llamar(guardia, _scope("GET", "/invoices", autorizado), _receive_con(b""))[0] == 200
 
 
+def test_produccion_sin_token_configurado_da_401(monkeypatch):
+    # En production sin DS_API_TOKEN la API no arranca; si aun así llega una
+    # petición (p. ej. sin lifespan), no pasa nada salvo /health.
+    monkeypatch.setenv("DS_ENVIRONMENT", "production")
+    monkeypatch.setenv("DS_API_TOKEN", "")
+    get_settings.cache_clear()
+    interna = AppFalsa()
+    guardia = GuardiaPeticiones(interna)
+    assert _llamar(guardia, _scope("GET", "/invoices", {}))[0] == 401
+    assert _llamar(guardia, _scope("GET", "/invoices", {"authorization": "Bearer x"}))[0] == 401
+    assert interna.llamadas == []
+    assert _llamar(guardia, _scope("GET", "/health", {}), _receive_con(b""))[0] == 200
+
+
 def test_otros_tipos_de_scope_pasan_de_largo():
     interna = AppFalsa()
     asyncio.run(GuardiaPeticiones(interna)({"type": "lifespan"}, _receive_prohibido, None))
     assert interna.llamadas == ["lifespan"]
+
+
+def _scope_websocket(cabeceras: dict[str, str]) -> dict:
+    return {**_scope("GET", "/ws", cabeceras), "type": "websocket", "scheme": "ws"}
+
+
+def test_websocket_sin_token_se_cierra_antes_del_handshake():
+    interna = AppFalsa()
+    enviados: list[dict] = []
+
+    async def send(mensaje: dict) -> None:
+        enviados.append(mensaje)
+
+    asyncio.run(GuardiaPeticiones(interna)(_scope_websocket({}), _receive_prohibido, send))
+    # Cerrar antes de aceptar: el servidor responde 403 y no abre el WebSocket.
+    assert enviados == [{"type": "websocket.close", "code": 1008, "reason": ""}]
+    assert interna.llamadas == []
+
+
+def test_websocket_con_token_pasa(token_api):
+    interna = AppFalsa()
+    scope = _scope_websocket({"authorization": f"Bearer {token_api}"})
+    asyncio.run(GuardiaPeticiones(interna)(scope, _receive_prohibido, None))
+    assert interna.llamadas == ["websocket"]
+
+
+# --- exigir_token sin el middleware: la defensa en profundidad funciona sola ---
+
+
+@pytest.mark.parametrize(
+    "authorization", [None, "Bearer token-incorrecto", "Basic dXN1YXJpbzpjbGF2ZQ=="]
+)
+def test_dependencia_sin_middleware_exige_token(authorization):
+    cabeceras = {"Authorization": authorization} if authorization else {}
+    with TestClient(_app_sin_guardia()) as cliente:
+        respuesta = cliente.get("/invoices", headers=cabeceras)
+    assert respuesta.status_code == 401
+    assert respuesta.headers["www-authenticate"] == "Bearer"
+    assert respuesta.json() == {"detail": "Token de API ausente o no válido"}
+    # Solo el middleware cierra la conexión: la dependencia llega con el cuerpo ya leído.
+    assert "connection" not in respuesta.headers
+
+
+def test_dependencia_sin_middleware_deja_pasar_token_valido_y_health(token_api):
+    with TestClient(_app_sin_guardia()) as cliente:
+        assert cliente.get("/health").status_code == 200
+        autorizado = {"Authorization": f"Bearer {token_api}"}
+        assert cliente.get("/invoices", headers=autorizado).status_code == 200
+
+
+def test_dependencia_sin_middleware_en_produccion_sin_token_da_401(monkeypatch):
+    monkeypatch.setenv("DS_ENVIRONMENT", "production")
+    monkeypatch.setenv("DS_API_TOKEN", "")
+    get_settings.cache_clear()
+    # Sin `with`: el lifespan no arrancaría en production sin token.
+    cliente = TestClient(_app_sin_guardia())
+    assert cliente.get("/invoices", headers={"Authorization": "Bearer x"}).status_code == 401
+    assert cliente.get("/health").status_code == 200
 
 
 # --- Integración con TestClient: el flujo completo sigue igual --------------
@@ -380,6 +461,21 @@ def test_health_y_documentacion_siguen_publicas():
         assert cliente.get("/health").status_code == 200
         assert cliente.get("/openapi.json").status_code == 200
         assert cliente.get("/docs").status_code == 200
+
+
+def test_websocket_sin_token_rechazado_por_el_middleware(token_api):
+    with TestClient(create_app()) as cliente:
+        with pytest.raises(WebSocketDisconnect) as rechazo, cliente.websocket_connect("/ws"):
+            pass
+        assert rechazo.value.code == 1008
+        # Con token pasa el middleware y cierra el router: no hay rutas WebSocket.
+        autorizado = {"Authorization": f"Bearer {token_api}"}
+        with (
+            pytest.raises(WebSocketDisconnect) as cierre,
+            cliente.websocket_connect("/ws", headers=autorizado),
+        ):
+            pass
+        assert cierre.value.code == 1000
 
 
 def test_subida_con_content_length_excesivo_da_413_antes_de_leer(monkeypatch, token_api):

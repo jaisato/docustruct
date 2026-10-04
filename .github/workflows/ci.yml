@@ -1,3 +1,7 @@
+# CI en cada push a master y en cada PR. La parte Python (ruff, pytest y build
+# de validación de la imagen) la ejecuta el workflow reutilizable de
+# jaisato/.github; aquí solo quedan las comprobaciones propias del repositorio
+# (sanidad del evaluador, workflows, Dockerfile y compose).
 name: ci
 
 on:
@@ -5,20 +9,64 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  calidad:
+  python:
+    name: Python
+    uses: jaisato/.github/.github/workflows/python-ci.yml@main
+    with:
+      # Runtime de referencia (Dockerfile y requires-python).
+      python-versions: '["3.12"]'
+      # install-command por defecto: pip install -e ".[dev]"
+      ruff-paths: src tests scripts
+      # Solo `ruff check`, como hasta ahora: 15 ficheros no están pasados por
+      # `ruff format`; activar la comprobación es una PR aparte que reformatee.
+      ruff-format: false
+      # Construye la imagen sin publicarla: el Dockerfile se valida en cada PR,
+      # no solo al etiquetar (docker.yml).
+      docker-build: true
+
+  repo-checks:
+    name: Evaluador, workflows, Dockerfile y compose
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pyproject.toml
+
       - name: Instalar
-        run: pip install -e ".[dev]"
-      - name: Lint (ruff)
-        run: ruff check src tests scripts
-      - name: Tests (sin VLM/red/GPU)
-        run: pytest
+        run: pip install -e .
+
       - name: Sanidad del evaluador (pred = gold => F1 = 1.0)
         run: python -m docustruct.training.eval_field_f1 --gold evals/golden --pred evals/golden --umbral 0.999
+
+      # Las etiquetas del runner self-hosted de eval.yml están en .github/actionlint.yaml.
+      - name: Workflows (actionlint)
+        run: pipx run --spec 'actionlint-py==1.7.12.25' actionlint -no-color .github/workflows/*.yml
+
+      - name: Dockerfile (hadolint)
+        run: docker run --rm -i hadolint/hadolint:v2.15.1 < Dockerfile
+
+      # compose.yaml no arranca sin estas variables (${VAR:?}); aquí solo se
+      # validan sintaxis e interpolación, con y sin el perfil gpu.
+      - name: Validar compose (variables de ejemplo)
+        env:
+          REDIS_PASSWORD: ci-redis-de-validacion
+          POSTGRES_PASSWORD: ci-postgres-de-validacion
+          MINIO_ROOT_USER: ci-minio
+          MINIO_ROOT_PASSWORD: ci-minio-de-validacion
+          DS_API_TOKEN: ci-token-de-validacion
+        run: |
+          docker compose config -q
+          docker compose --profile gpu config -q
+          # api, worker y review-ui han de resolver a la imagen de GHCR con IMAGE_TAG,
+          # que es lo que exporta el despliegue (deploy-vps) en el VPS.
+          test "$(IMAGE_TAG=1.2.3 docker compose config --images | grep -c '^ghcr.io/jaisato/docustruct:1.2.3$')" = 3

@@ -1,0 +1,4 @@
+# Configuración de actionlint (job repo-checks de ci.yml y `uvx --from actionlint-py actionlint`).
+self-hosted-runner:
+  # Etiqueta del runner propio con GPU que usa eval.yml (ver README > CI/CD).
+  labels: [gpu]

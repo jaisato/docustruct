@@ -220,11 +220,11 @@ cual; la inferencia se resuelve apuntando `DS_VLM_BASE_URL` a (a) un vLLM/Ollama
 en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
 (b) un proveedor API con visión OpenAI-compatible. `deploy-vps.yml` hace
 `docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
-`/health`. Pon la API tras Caddy/Traefik con TLS antes de exponerla (la
-autenticación ya la hace la API con el token Bearer). Define en
-`/opt/docustruct/.env` claves propias para las variables obligatorias de
-compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica `POSTGRES_PASSWORD` al
-crear el volumen: si `pgdata` ya existe, cambia antes la clave del usuario
+`/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
+exponerla. Define en `/opt/docustruct/.env` claves propias para las variables
+obligatorias de compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica
+`POSTGRES_PASSWORD` al crear el volumen: si `pgdata` ya existe, cambia antes la
+clave del usuario
 (`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
 
 El proxy debe limitar también el tamaño del cuerpo, además de la API: la API

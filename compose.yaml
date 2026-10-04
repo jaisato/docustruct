@@ -1,12 +1,25 @@
-# DocuStruct — stack local completo.
+# DocuStruct — stack completo (local y VPS).
 # Puertos host: api 8040 · review-ui 7861 · redis 6380 · postgres 5435 · minio 9002/9003
 # Solo en 127.0.0.1: api y review-ui por defecto (API_BIND_ADDRESS /
 # REVIEW_UI_BIND_ADDRESS para cambiarlo); redis, postgres, minio y ollama siempre.
 # Credenciales obligatorias en .env (ver .env.example): REDIS_PASSWORD,
 # POSTGRES_PASSWORD, MINIO_ROOT_USER, MINIO_ROOT_PASSWORD y DS_API_TOKEN.
+# Imagen: api, worker y review-ui comparten ghcr.io/jaisato/docustruct:${IMAGE_TAG}
+# (latest si no se define). En local, `docker compose build` (o `make up`, que
+# hace `up --build`) la construye con ese nombre a partir del Dockerfile; en el
+# VPS no hay código fuente: `docker compose pull` descarga la que publicó
+# docker.yml y el despliegue (workflow reutilizable deploy-vps) exporta
+# IMAGE_TAG con la versión (p. ej. 1.2.0). No la fijes en el .env del VPS: para
+# operar a mano, exporta la que está desplegada (README > Despliegue a producción).
+# Los servicios de larga duración se reinician solos (restart: unless-stopped),
+# también tras reiniciar el host, salvo los que se paren a mano.
 # Perfil "gpu": añade Ollama en contenedor con GPU NVIDIA (si no, usa el Ollama
 # del host vía host.docker.internal:11434).
 name: docustruct
+
+# Misma imagen para los tres servicios de la aplicación; `build: .` queda en
+# cada uno para que `docker compose build` la construya en local.
+x-imagen: &imagen ghcr.io/jaisato/docustruct:${IMAGE_TAG:-latest}
 
 x-redis-url: &redis-url redis://:${REDIS_PASSWORD:?ver .env.example}@redis:6379/0
 
@@ -28,7 +41,9 @@ x-env-comun: &env-comun
 
 services:
   api:
+    image: *imagen
     build: .
+    restart: unless-stopped
     ports:
       - "${API_BIND_ADDRESS:-127.0.0.1}:8040:8040"
     environment:
@@ -36,6 +51,9 @@ services:
       # En production la API no arranca sin DS_API_TOKEN.
       DS_ENVIRONMENT: ${DS_ENVIRONMENT:-production}
       DS_API_TOKEN: ${DS_API_TOKEN:?ver .env.example}
+      # El .env solo interpola este fichero: sin esta línea, el límite que se
+      # ponga allí no llegaría al contenedor.
+      DS_MAX_UPLOAD_MB: ${DS_MAX_UPLOAD_MB:-20}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -47,12 +65,18 @@ services:
         condition: service_started
 
   worker:
+    image: *imagen
     build: .
+    restart: unless-stopped
     # rq lee la URL de RQ_REDIS_URL: así la contraseña no va en la línea de comandos.
     command: rq worker docustruct
     environment:
       <<: *env-comun
       RQ_REDIS_URL: *redis-url
+    # El HEALTHCHECK de la imagen consulta la API en :8040, que el worker no
+    # sirve: sin esto el contenedor quedaría "unhealthy" para siempre.
+    healthcheck:
+      disable: true
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -64,7 +88,9 @@ services:
         condition: service_started
 
   review-ui:
+    image: *imagen
     build: .
+    restart: unless-stopped
     command: python -m docustruct.review.app
     ports:
       # La UI no tiene login propio: no la expongas fuera de 127.0.0.1 sin un
@@ -73,11 +99,15 @@ services:
     environment:
       DS_API_URL: http://api:8040
       DS_API_TOKEN: ${DS_API_TOKEN:?ver .env.example}
+    # Mismo motivo que en worker: la UI escucha en :7861, no en :8040.
+    healthcheck:
+      disable: true
     depends_on:
       - api
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     # RQ deserializa (pickle) los jobs: escribir en Redis equivale a ejecutar
     # código en el worker, así que exige contraseña y solo escucha en loopback.
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?ver .env.example}"]
@@ -93,6 +123,7 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: docustruct
       POSTGRES_USER: docustruct
@@ -109,6 +140,7 @@ services:
 
   minio:
     image: minio/minio:latest
+    restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?ver .env.example}
@@ -122,6 +154,7 @@ services:
   ollama:
     profiles: ["gpu"]
     image: ollama/ollama:latest
+    restart: unless-stopped
     ports:
       - "127.0.0.1:11434:11434"
     volumes:

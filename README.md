@@ -163,6 +163,7 @@ desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
 | `POSTGRES_PASSWORD` | Contraseña del usuario `docustruct` de PostgreSQL |
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Credenciales de MinIO (también las usa la API) |
 | `API_BIND_ADDRESS` / `REVIEW_UI_BIND_ADDRESS` | Interfaz del host para la API (8040) y la UI (7861); por defecto `127.0.0.1` |
+| `IMAGE_TAG` | Etiqueta de `ghcr.io/jaisato/docustruct` para `api`, `worker` y `review-ui`; por defecto `latest`. En el VPS la exporta el despliegue (ver [Despliegue a producción](#despliegue-a-producción)) |
 
 Redis, PostgreSQL, MinIO y Ollama solo se publican en `127.0.0.1`. La UI de
 revisión no tiene login propio: no la expongas sin un proxy con autenticación.
@@ -213,11 +214,34 @@ documentos reales anonimizados + subconjuntos de FATURA/SROIE/CORD.
 **VPS (Hetzner/OVH, sin GPU):** el stack Compose completo se despliega tal
 cual; la inferencia se resuelve apuntando `DS_VLM_BASE_URL` a (a) un vLLM/Ollama
 en tu máquina con GPU expuesto por túnel/VPN (patrón "GPU en el borde"), o
-(b) un proveedor API con visión OpenAI-compatible. `deploy-vps.yml` hace
-`docker compose pull && up -d` por SSH tras cada tag `v*` y verifica
-`/health`. Pon la API tras Caddy/Traefik con TLS y auth básica antes de
-exponerla. Define en `/opt/docustruct/.env` claves propias para las variables
-obligatorias de compose, `DS_API_TOKEN` incluido. PostgreSQL solo aplica
+(b) un proveedor API con visión OpenAI-compatible. Pon la API tras
+Caddy/Traefik con TLS y auth básica antes de exponerla.
+
+*Imagen.* `api`, `worker` y `review-ui` usan la misma imagen,
+`ghcr.io/jaisato/docustruct:${IMAGE_TAG:-latest}`. En local `make up`
+(`docker compose up --build`) la construye con ese nombre a partir del
+`Dockerfile`; en el VPS no hay código fuente y `docker compose pull` descarga
+la que publicó `docker.yml`. `IMAGE_TAG` es la versión sin la `v` del tag
+(`v1.2.0` → `1.2.0`); el despliegue la exporta en cada ejecución y, si quieres
+fijarla a mano (p. ej. para un `docker compose up -d` desde el VPS), ponla en
+`/opt/docustruct/.env`.
+
+*Flujo.* Con cada tag `v*`, `docker.yml` construye y publica la imagen
+(`:<version>` y `:latest`) y a continuación llama al workflow reutilizable
+[`jaisato/.github/.github/workflows/deploy-vps.yml`](https://github.com/jaisato/.github#deploy-vps),
+que entra por SSH (ssh nativo, huella del servidor verificada), hace
+`docker compose pull && up -d` en `/opt/docustruct`, consulta
+`http://localhost:8040/health` desde el propio VPS con reintentos y, si no
+responde, vuelve a la imagen anterior y falla el job. El job corre en el
+environment `production` (se crea solo en el primer despliegue; ahí puedes
+exigir revisores). A mano, *Actions → docker → Run workflow* con `tag` despliega
+una etiqueta ya publicada sin reconstruirla: así se vuelve a una versión
+anterior.
+
+*Preparar el VPS (una vez).* Crear `/opt/docustruct` con el `compose.yaml` del
+repo y un `.env` con claves propias para las variables obligatorias de compose,
+`DS_API_TOKEN` incluido; si el paquete de GHCR es privado, `docker login
+ghcr.io` con un token `read:packages` en el VPS. PostgreSQL solo aplica
 `POSTGRES_PASSWORD` al crear el volumen: si `pgdata` ya existe, cambia antes la
 clave del usuario
 (`docker compose exec postgres psql -U docustruct -c "ALTER USER docustruct PASSWORD '...'"`).
@@ -227,15 +251,18 @@ el Space **Jaisato/docustruct-demo** (Gradio, CPU): ejemplos del golden set
 precargados y, si defines `DS_API_URL` y `DS_API_TOKEN` en los Secrets del
 Space, extracción en vivo contra tu API externa.
 
-Secrets necesarios en GitHub:
+Secrets necesarios en GitHub (los `DEPLOY_*` sustituyen a los antiguos
+`VPS_HOST`, `VPS_USER` y `VPS_SSH_KEY`; sin los cuatro el despliegue falla
+antes de conectar):
 
 | Secret | Workflow | Uso |
 |---|---|---|
-| `VPS_HOST` | deploy-vps | IP/dominio del VPS |
-| `VPS_USER` | deploy-vps | Usuario SSH con acceso a `/opt/docustruct` |
-| `VPS_SSH_KEY` | deploy-vps | Clave privada SSH (deploy key) |
+| `DEPLOY_HOST` | docker (deploy) | IP/dominio del VPS |
+| `DEPLOY_USER` | docker (deploy) | Usuario SSH con acceso a `/opt/docustruct` y a Docker |
+| `DEPLOY_SSH_KEY` | docker (deploy) | Clave privada OpenSSH sin passphrase (deploy key) |
+| `DEPLOY_HOST_KEY` | docker (deploy) | Huella del servidor, obligatoria: salida de `ssh-keyscan -t ed25519 <host>` (con otro puerto, `ssh-keyscan -p PUERTO`). No hay `ssh-keyscan` de respaldo en el workflow |
 | `HF_TOKEN` | deploy-hf | Token *write* de Hugging Face (cuenta Jaisato) |
-| `GITHUB_TOKEN` | docker | Automático; push a GHCR |
+| `GITHUB_TOKEN` | docker (build-push) | Automático; push a GHCR |
 
 Y en el Space (opcionales): `DS_API_URL` y `DS_API_TOKEN`, con el mismo token
 que la API.
@@ -244,11 +271,15 @@ que la API.
 
 | Workflow | Disparador | Qué hace |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | push/PR | ruff + pytest + sanidad del evaluador (F1=1.0 con pred=gold) |
+| [`ci.yml`](.github/workflows/ci.yml) | push a master / PR | [`python-ci`](https://github.com/jaisato/.github#python-ci) reutilizable: ruff + pytest (3.12) + build de validación de la imagen sin push. Job propio: sanidad del evaluador (F1=1.0 con pred=gold), actionlint, hadolint y `docker compose config` con variables de ejemplo |
 | [`eval.yml`](.github/workflows/eval.yml) | manual | En runner **self-hosted GPU**: extrae `evals/golden` con Ollama real y aplica el gate micro-F1 ≥ 0.85 |
-| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` | buildx → GHCR `ghcr.io/jaisato/docustruct` |
-| [`deploy-vps.yml`](.github/workflows/deploy-vps.yml) | tras docker OK | SSH al VPS, `compose pull && up -d`, smoke test `/health` |
-| [`deploy-hf.yml`](.github/workflows/deploy-hf.yml) | tag `v*` | Sube `space/` + ejemplos al Space de HF |
+| [`docker.yml`](.github/workflows/docker.yml) | tag `v*` / manual | buildx → GHCR `ghcr.io/jaisato/docustruct:<version>` y `:latest`; después, [`deploy-vps`](https://github.com/jaisato/.github#deploy-vps) reutilizable: SSH al VPS, `compose pull && up -d`, `/health` con reintentos y rollback. A mano despliega una etiqueta ya publicada |
+| [`deploy-hf.yml`](.github/workflows/deploy-hf.yml) | tag `v*` / manual | Sube `space/` + ejemplos al Space de HF |
+
+Las acciones de terceros van ancladas al SHA del commit con la versión en un
+comentario al lado; [`dependabot.yml`](.github/dependabot.yml) las actualiza
+cada semana. Los workflows reutilizables se invocan por `@main` de
+[`jaisato/.github`](https://github.com/jaisato/.github).
 
 Alta del runner self-hosted (WSL2 + GPU): GitHub → Settings → Actions →
 Runners → New self-hosted runner, etiquetas `self-hosted, gpu`, con Ollama
@@ -295,7 +326,7 @@ docustruct/
 ├── space/                        # demo Gradio para HF Spaces
 ├── tests/                        # 40+ tests sin red/GPU
 ├── docs/adr/                     # 0001 VLM vs OCR · 0002 confianza · 0003 flywheel
-└── .github/workflows/            # ci · eval · docker · deploy-vps · deploy-hf
+└── .github/workflows/            # ci · eval · docker (GHCR + deploy VPS) · deploy-hf
 ```
 
 ## Licencia

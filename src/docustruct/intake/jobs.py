@@ -77,6 +77,11 @@ def procesar_factura(invoice_id: str) -> str:
 
         except Exception as excepcion:  # noqa: BLE001 - el job registra cualquier fallo
             logger.exception("Fallo procesando la factura %s", invoice_id)
+            # Si lo que falló fue el commit de la extracción, la sesión queda
+            # inservible (y con la extracción pendiente): sin el rollback, el
+            # commit del estado volvería a fallar y la factura se quedaría en
+            # "processing" para siempre.
+            sesion.rollback()
             factura_db.status = models.FAILED
             factura_db.error = str(excepcion)[:2000]
             sesion.commit()

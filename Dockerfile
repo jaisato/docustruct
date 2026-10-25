@@ -1,6 +1,6 @@
 # ============================================================
 # DocuStruct — imagen multi-stage, usuario no root
-# Etapa 1: builder (instala el paquete y sus extras en un venv)
+# Etapa 1: builder (instala el paquete y sus extras en dos venvs)
 # ============================================================
 FROM python:3.12-slim AS builder
 
@@ -8,9 +8,16 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src ./src
 
+# Dos entornos: gradio (extra [ui]) exige pillow<13 y Pillow 13 corrige decenas de
+# CVE de decodificación de imágenes. La API y el worker, que abren los documentos
+# subidos, van en /opt/venv sin gradio (y por tanto con el Pillow más reciente);
+# la UI de revisión, que solo escucha en loopback, usa /opt/venv-ui.
 RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
- && /opt/venv/bin/pip install --no-cache-dir ".[ui,s3,postgres]"
+ && /opt/venv/bin/pip install --no-cache-dir ".[s3,postgres]" \
+ && python -m venv /opt/venv-ui \
+ && /opt/venv-ui/bin/pip install --no-cache-dir --upgrade pip \
+ && /opt/venv-ui/bin/pip install --no-cache-dir ".[ui]"
 
 # ============================================================
 # Etapa 2: runtime mínimo
@@ -26,6 +33,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
 
 RUN useradd --create-home --uid 1000 appuser
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /opt/venv-ui /opt/venv-ui
 
 WORKDIR /app
 # Golden set incluido para demos y smoke tests dentro del contenedor

@@ -9,7 +9,11 @@ Requiere el extra ``[ui]`` (``pip install 'docustruct[ui]'``) y la API en
 marcha (``DS_API_URL``; con ``DS_API_TOKEN`` si la API exige token).
 """
 
+import importlib.util
 import json
+import os
+import sys
+from pathlib import Path
 
 import httpx
 
@@ -126,8 +130,27 @@ def construir_demo():
     return demo
 
 
+#: Entorno de la imagen Docker con gradio. El de la API (/opt/venv, el primero del
+#: PATH) no lo incluye porque gradio exige pillow<13 (ver Dockerfile).
+PYTHON_UI = Path("/opt/venv-ui/bin/python")
+
+
+def _python_con_gradio() -> Path | None:
+    """Intérprete al que saltar si este no tiene gradio y existe el entorno de la UI."""
+    if importlib.util.find_spec("gradio") is not None:
+        return None
+    if PYTHON_UI.exists() and Path(sys.executable) != PYTHON_UI:
+        return PYTHON_UI
+    return None
+
+
 def main() -> None:
     """Lanza la UI en el puerto 7861."""
+    # `python -m docustruct.review.app` (compose.yaml) arranca con el Python de la
+    # API: se relanza en el de la UI, sin exigir cambios en el compose del VPS.
+    python_ui = _python_con_gradio()
+    if python_ui is not None:
+        os.execv(python_ui, [str(python_ui), "-m", "docustruct.review.app"])
     construir_demo().launch(server_name="0.0.0.0", server_port=7861)
 
 

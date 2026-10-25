@@ -134,7 +134,10 @@ def _norm_fecha(valor: Any) -> str | None:
     coincidencia = _RE_FECHA_ES.match(texto)
     if coincidencia:
         dia, mes, anio = (int(g) for g in coincidencia.groups())
-        return date(anio, mes, dia).isoformat()
+        try:
+            return date(anio, mes, dia).isoformat()
+        except ValueError:  # "31/02/2026": una predicción errónea, no un fallo del gate
+            return texto
     try:
         return date.fromisoformat(texto[:10]).isoformat()
     except ValueError:

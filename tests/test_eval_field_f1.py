@@ -87,3 +87,12 @@ def test_tabla_markdown_incluye_micro_y_macro(par_directorios):
     resultado = evaluador.evaluar_directorios(gold, pred)
     tabla = evaluador.tabla_markdown(resultado)
     assert "| Campo |" in tabla and "**micro**" in tabla and "macro-F1" in tabla
+
+
+def test_fecha_imposible_en_la_prediccion_cuenta_como_error():
+    """Una fecha como 31/02 en la predicción es FP+FN, no una excepción que tumbe el gate."""
+    conteos: dict = {}
+    evaluador.evaluar_par(
+        {"fecha_emision": "2026-02-28"}, {"fecha_emision": "31/02/2026"}, conteos
+    )
+    assert (conteos["fecha_emision"].fp, conteos["fecha_emision"].fn) == (1, 1)

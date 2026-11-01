@@ -396,6 +396,7 @@ def test_exportar_libro_contable_json_y_csv(cliente_api, pdf_factura, factura_va
     assert fila["origen_extraccion"] == "revision_humana"
     assert Decimal(fila["total"]) == factura_valida.total
     assert Decimal(cuerpo["totales"]["total"]) == factura_valida.total
+    assert Decimal(cuerpo["totales_por_moneda"]["EUR"]["total"]) == factura_valida.total
 
     res_csv = cliente_api.get("/exports/accounting", params={"formato": "csv"})
     assert res_csv.status_code == 200

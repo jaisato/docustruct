@@ -26,7 +26,7 @@ import logging
 import secrets
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -355,7 +355,7 @@ _COLUMNAS_CONTABLES = (
 def _decimal_seguro(valor: object) -> Decimal:
     if valor in (None, ""):
         return Decimal("0.00")
-    return Decimal(str(valor)).quantize(Decimal("0.01"))
+    return Decimal(str(valor)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _celda_csv_segura(valor: object) -> str:
@@ -570,6 +570,7 @@ def create_app() -> FastAPI:
         sesion: SesionBD,
         formato: Literal["json", "csv"] = "json",
         estado: str | None = None,
+        moneda: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
     ) -> dict | Response:
         """Libro registro de facturas recibidas verificadas (JSON o CSV descargable)."""
@@ -581,13 +582,17 @@ def create_app() -> FastAPI:
         else:
             consulta = consulta.where(models.Invoice.status.in_(_ESTADOS_CONTABLES))
 
+        moneda_filtro = moneda.strip().upper() if moneda else None
         facturas_db = sesion.scalars(consulta.limit(limit)).all()
         filas: list[dict[str, object]] = []
         for factura_db in facturas_db:
             extraccion = _ultima_extraccion(factura_db)
             if extraccion is None or not extraccion.factura:
                 continue
-            filas.append(_fila_contable(factura_db, extraccion))
+            fila = _fila_contable(factura_db, extraccion)
+            if moneda_filtro and str(fila["moneda"]).upper() != moneda_filtro:
+                continue
+            filas.append(fila)
 
         if formato == "csv":
             buffer = io.StringIO()
@@ -604,18 +609,43 @@ def create_app() -> FastAPI:
                 },
             )
 
-        tot_base = sum((Decimal(str(f["base_imponible"])) for f in filas), Decimal("0.00"))
-        tot_iva = sum((Decimal(str(f["cuota_iva"])) for f in filas), Decimal("0.00"))
-        tot_rec = sum((Decimal(str(f["cuota_recargo"])) for f in filas), Decimal("0.00"))
-        tot_total = sum((Decimal(str(f["total"])) for f in filas), Decimal("0.00"))
+        por_moneda: dict[str, dict[str, Decimal]] = {}
+        for f in filas:
+            divisa = str(f["moneda"]).upper()
+            acum = por_moneda.setdefault(
+                divisa,
+                {
+                    "base_imponible": Decimal("0.00"),
+                    "cuota_iva": Decimal("0.00"),
+                    "cuota_recargo": Decimal("0.00"),
+                    "total": Decimal("0.00"),
+                },
+            )
+            acum["base_imponible"] += Decimal(str(f["base_imponible"]))
+            acum["cuota_iva"] += Decimal(str(f["cuota_iva"]))
+            acum["cuota_recargo"] += Decimal(str(f["cuota_recargo"]))
+            acum["total"] += Decimal(str(f["total"]))
+
+        totales_por_moneda = {
+            divisa: {k: f"{v:.2f}" for k, v in acum.items()}
+            for divisa, acum in por_moneda.items()
+        }
+        if not totales_por_moneda:
+            totales_unicos: dict[str, str] | None = {
+                "base_imponible": "0.00",
+                "cuota_iva": "0.00",
+                "cuota_recargo": "0.00",
+                "total": "0.00",
+            }
+        elif len(totales_por_moneda) == 1:
+            totales_unicos = next(iter(totales_por_moneda.values()))
+        else:
+            totales_unicos = None
+
         return {
             "total": len(filas),
-            "totales": {
-                "base_imponible": f"{tot_base:.2f}",
-                "cuota_iva": f"{tot_iva:.2f}",
-                "cuota_recargo": f"{tot_rec:.2f}",
-                "total": f"{tot_total:.2f}",
-            },
+            "totales": totales_unicos,
+            "totales_por_moneda": totales_por_moneda,
             "items": filas,
         }
 

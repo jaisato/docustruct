@@ -95,6 +95,55 @@ def corregir(invoice_id: str, factura_json: str) -> str:
     return _enviar_revision(invoice_id, {"factura": factura})
 
 
+def resumen_libro_contable(moneda: str = "") -> tuple[str, list[list[str]]]:
+    """Consulta GET /exports/accounting y devuelve (resumen por moneda, filas)."""
+    params: dict[str, str | int] = {"limit": 100}
+    if moneda and moneda.strip():
+        params["moneda"] = moneda.strip().upper()
+    with _api() as api:
+        respuesta = api.get("/exports/accounting", params=params)
+        respuesta.raise_for_status()
+        datos = respuesta.json()
+
+    totales = datos.get("totales_por_moneda") or {}
+    if totales:
+        partes = [
+            f"**{cod}**: base `{t['base_imponible']}` · IVA `{t['cuota_iva']}`"
+            f" · total **`{t['total']}`**"
+            for cod, t in sorted(totales.items())
+        ]
+        resumen_md = f"Facturas contabilizadas: **{datos.get('total', 0)}** — " + " | ".join(partes)
+    else:
+        resumen_md = "Sin facturas aprobadas para el filtro indicado."
+
+    filas = [
+        [
+            str(it.get("invoice_id", "")),
+            str(it.get("numero_factura", "")),
+            str(it.get("fecha_emision", "")),
+            str(it.get("emisor_nif", "")),
+            str(it.get("base_imponible", "")),
+            str(it.get("cuota_iva", "")),
+            str(it.get("total", "")),
+            str(it.get("moneda", "")),
+            str(it.get("estado", "")),
+        ]
+        for it in datos.get("items", [])
+    ]
+    return resumen_md, filas
+
+
+def exportar_csv_contable(moneda: str = "") -> str:
+    """Descarga el libro registro contable en formato CSV desde GET /exports/accounting."""
+    params: dict[str, str | int] = {"formato": "csv", "limit": 1000}
+    if moneda and moneda.strip():
+        params["moneda"] = moneda.strip().upper()
+    with _api() as api:
+        respuesta = api.get("/exports/accounting", params=params)
+        respuesta.raise_for_status()
+        return respuesta.text
+
+
 def construir_demo():
     """Construye la interfaz Gradio (import perezoso del extra [ui])."""
     try:
@@ -123,10 +172,41 @@ def construir_demo():
             boton_corregir = gr.Button("Guardar corrección", variant="primary")
         estado = gr.Markdown()
 
+        with gr.Accordion("Libro registro contable (exportación JSON / CSV)", open=False):
+            with gr.Row():
+                filtro_moneda = gr.Textbox(
+                    label="Filtrar por moneda ISO-4217 (opcional)", placeholder="EUR"
+                )
+                boton_libro = gr.Button("Consultar libro contable")
+                boton_csv = gr.Button("Generar CSV")
+            resumen_contable = gr.Markdown()
+            tabla_contable = gr.Dataframe(
+                headers=[
+                    "invoice_id",
+                    "numero_factura",
+                    "fecha_emision",
+                    "emisor_nif",
+                    "base_imponible",
+                    "cuota_iva",
+                    "total",
+                    "moneda",
+                    "estado",
+                ],
+                interactive=False,
+                label="Facturas aprobadas",
+            )
+            csv_contable = gr.Code(label="CSV exportado", language=None)
+
         boton_refrescar.click(listar_pendientes, outputs=tabla)
         boton_cargar.click(cargar_factura, inputs=campo_id, outputs=[imagen, editor, resumen])
         boton_aprobar.click(aprobar, inputs=campo_id, outputs=estado)
         boton_corregir.click(corregir, inputs=[campo_id, editor], outputs=estado)
+        boton_libro.click(
+            resumen_libro_contable,
+            inputs=filtro_moneda,
+            outputs=[resumen_contable, tabla_contable],
+        )
+        boton_csv.click(exportar_csv_contable, inputs=filtro_moneda, outputs=csv_contable)
     return demo
 
 

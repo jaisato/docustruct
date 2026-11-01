@@ -11,13 +11,24 @@ marcha (``DS_API_URL``; con ``DS_API_TOKEN`` si la API exige token).
 
 import importlib.util
 import json
+import logging
 import os
 import sys
+from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
 
 from docustruct.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+#: Tamaño de página que la UI pide a ``GET /exports/accounting`` (su máximo).
+_PAGINA_LIBRO = 500
+#: Páginas que la UI encadena como mucho por consulta (10 000 facturas). Por
+#: encima avisa de que el libro sigue, en vez de colgar la interfaz.
+_MAX_PAGINAS_LIBRO = 20
 
 
 def _api() -> httpx.Client:
@@ -95,26 +106,69 @@ def corregir(invoice_id: str, factura_json: str) -> str:
     return _enviar_revision(invoice_id, {"factura": factura})
 
 
-def resumen_libro_contable(moneda: str = "") -> tuple[str, list[list[str]]]:
-    """Consulta GET /exports/accounting y devuelve (resumen por moneda, filas)."""
-    params: dict[str, str | int] = {"limit": 100}
+def _descargar_libro(
+    moneda: str, hay_mas: Callable[[httpx.Response], bool], **extra: str | int
+) -> tuple[list[httpx.Response], bool]:
+    """Páginas de ``GET /exports/accounting`` siguiendo ``has_more`` hasta ``_MAX_PAGINAS_LIBRO``.
+
+    La API pagina (``limit`` <= 500) y no devuelve el libro entero de una vez.
+    Devuelve las respuestas y si quedó libro sin pedir (tope de páginas agotado
+    con ``hay_mas`` aún cierto).
+    """
+    params: dict[str, str | int] = {**extra, "limit": _PAGINA_LIBRO}
     if moneda and moneda.strip():
         params["moneda"] = moneda.strip().upper()
+    paginas: list[httpx.Response] = []
     with _api() as api:
-        respuesta = api.get("/exports/accounting", params=params)
-        respuesta.raise_for_status()
-        datos = respuesta.json()
+        for numero in range(_MAX_PAGINAS_LIBRO):
+            respuesta = api.get(
+                "/exports/accounting", params={**params, "offset": numero * _PAGINA_LIBRO}
+            )
+            respuesta.raise_for_status()
+            paginas.append(respuesta)
+            if not hay_mas(respuesta):
+                return paginas, False
+    return paginas, True
 
-    totales = datos.get("totales_por_moneda") or {}
+
+def _sumar_totales(paginas: list[dict]) -> dict[str, dict[str, str]]:
+    """Totales por moneda del libro descargado: la API los da por página."""
+    acumulado: dict[str, dict[str, Decimal]] = {}
+    for pagina in paginas:
+        for divisa, totales in (pagina.get("totales_por_moneda") or {}).items():
+            suma = acumulado.setdefault(divisa, {})
+            for concepto, importe in totales.items():
+                suma[concepto] = suma.get(concepto, Decimal("0.00")) + Decimal(str(importe))
+    return {
+        divisa: {concepto: f"{importe:.2f}" for concepto, importe in suma.items()}
+        for divisa, suma in acumulado.items()
+    }
+
+
+def resumen_libro_contable(moneda: str = "") -> tuple[str, list[list[str]]]:
+    """Consulta GET /exports/accounting (todas sus páginas) y devuelve (resumen, filas)."""
+    respuestas, incompleto = _descargar_libro(
+        moneda, lambda respuesta: bool(respuesta.json().get("has_more"))
+    )
+    paginas = [respuesta.json() for respuesta in respuestas]
+    items = [item for pagina in paginas for item in pagina.get("items", [])]
+
+    totales = _sumar_totales(paginas)
     if totales:
         partes = [
             f"**{cod}**: base `{t['base_imponible']}` · IVA `{t['cuota_iva']}`"
             f" · total **`{t['total']}`**"
             for cod, t in sorted(totales.items())
         ]
-        resumen_md = f"Facturas contabilizadas: **{datos.get('total', 0)}** — " + " | ".join(partes)
+        resumen_md = f"Facturas contabilizadas: **{len(items)}** — " + " | ".join(partes)
     else:
         resumen_md = "Sin facturas aprobadas para el filtro indicado."
+    if incompleto:
+        resumen_md += (
+            f"\n\n**Aviso:** el libro tiene {paginas[0].get('total_disponible', '?')} facturas"
+            f" y la UI muestra como mucho {_MAX_PAGINAS_LIBRO * _PAGINA_LIBRO};"
+            " pide el resto a la API con `offset`."
+        )
 
     filas = [
         [
@@ -128,20 +182,27 @@ def resumen_libro_contable(moneda: str = "") -> tuple[str, list[list[str]]]:
             str(it.get("moneda", "")),
             str(it.get("estado", "")),
         ]
-        for it in datos.get("items", [])
+        for it in items
     ]
     return resumen_md, filas
 
 
 def exportar_csv_contable(moneda: str = "") -> str:
-    """Descarga el libro registro contable en formato CSV desde GET /exports/accounting."""
-    params: dict[str, str | int] = {"formato": "csv", "limit": 500}
-    if moneda and moneda.strip():
-        params["moneda"] = moneda.strip().upper()
-    with _api() as api:
-        respuesta = api.get("/exports/accounting", params=params)
-        respuesta.raise_for_status()
-        return respuesta.text
+    """Descarga el libro en CSV desde GET /exports/accounting, encadenando sus páginas."""
+    respuestas, incompleto = _descargar_libro(
+        moneda, lambda respuesta: respuesta.headers.get("X-Has-More") == "true", formato="csv"
+    )
+    # Cada página trae la fila de columnas: solo la primera la conserva.
+    texto = respuestas[0].text
+    for respuesta in respuestas[1:]:
+        texto += respuesta.text.partition("\n")[2]
+    if incompleto:
+        logger.warning(
+            "Libro contable incompleto: la UI exporta como mucho %d facturas; "
+            "el resto se pide a la API con offset",
+            _MAX_PAGINAS_LIBRO * _PAGINA_LIBRO,
+        )
+    return texto
 
 
 def construir_demo():
@@ -195,7 +256,10 @@ def construir_demo():
                 interactive=False,
                 label="Facturas aprobadas",
             )
-            csv_contable = gr.Code(label="CSV exportado", language=None)
+            csv_contable = gr.Code(
+                label=f"CSV exportado (hasta {_MAX_PAGINAS_LIBRO * _PAGINA_LIBRO} facturas)",
+                language=None,
+            )
 
         boton_refrescar.click(listar_pendientes, outputs=tabla)
         boton_cargar.click(cargar_factura, inputs=campo_id, outputs=[imagen, editor, resumen])

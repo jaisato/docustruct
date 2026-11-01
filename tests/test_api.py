@@ -434,11 +434,8 @@ def test_exportar_csv_conserva_importes_negativos(cliente_api, pdf_factura, fact
     assert filas[0]["emisor_nombre"].startswith("'")
 
 
-def test_exportar_pagina_tras_filtrar_por_moneda(
-    monkeypatch, cliente_api, pdf_factura, factura_valida
-):
+def test_exportar_pagina_tras_filtrar_por_moneda(cliente_api, pdf_factura, factura_valida):
     """``limit``/``offset`` cuentan filas del libro, no facturas antes del filtro."""
-    monkeypatch.setattr("docustruct.api.app._LOTE_EXPORTACION", 1)
     ids = [_subir(cliente_api, pdf_factura)["id"] for _ in range(4)]
     en_usd = factura_valida.model_dump(mode="json")
     en_usd["moneda"] = "USD"
@@ -447,14 +444,93 @@ def test_exportar_pagina_tras_filtrar_por_moneda(
 
     usd = cliente_api.get("/exports/accounting", params={"moneda": "usd", "limit": 1}).json()
     assert [f["invoice_id"] for f in usd["items"]] == [ids[0]]
+    assert usd["total_disponible"] == 1
+    assert usd["has_more"] is False
 
     eur = cliente_api.get(
         "/exports/accounting", params={"moneda": "EUR", "limit": 2, "offset": 1}
     ).json()
     assert [f["invoice_id"] for f in eur["items"]] == [ids[2], ids[1]]
+    assert eur["total_disponible"] == 3  # la USD no cuenta para este filtro
+    assert eur["has_more"] is False
     todas = cliente_api.get("/exports/accounting", params={"limit": 500}).json()
-    assert todas["total"] == 4
+    assert todas["total"] == todas["total_disponible"] == 4
     assert todas["totales"] is None  # dos monedas: no hay un total único
+    assert set(todas["totales_por_moneda"]) == {"EUR", "USD"}
+
+
+def test_exportar_pagina_has_more_y_cabeceras_csv(cliente_api, pdf_factura):
+    ids = [_subir(cliente_api, pdf_factura)["id"] for _ in range(3)]
+
+    primera = cliente_api.get("/exports/accounting", params={"limit": 2}).json()
+    assert [f["invoice_id"] for f in primera["items"]] == [ids[2], ids[1]]
+    assert (primera["total"], primera["total_disponible"]) == (2, 3)
+    assert (primera["offset"], primera["limit"], primera["has_more"]) == (0, 2, True)
+
+    segunda = cliente_api.get("/exports/accounting", params={"limit": 2, "offset": 2}).json()
+    assert [f["invoice_id"] for f in segunda["items"]] == [ids[0]]
+    assert segunda["has_more"] is False
+
+    vacia = cliente_api.get("/exports/accounting", params={"offset": 3}).json()
+    assert vacia["items"] == []
+    assert vacia["has_more"] is False
+    assert vacia["total_disponible"] == 3
+    assert vacia["totales"]["total"] == "0.00"
+
+    # En CSV la paginación viaja en cabeceras; las filas de datos no llevan la de columnas.
+    csv_1 = cliente_api.get("/exports/accounting", params={"formato": "csv", "limit": 2})
+    assert csv_1.headers["x-has-more"] == "true"
+    assert csv_1.headers["x-total-disponible"] == "3"
+    assert len(list(csv.DictReader(io.StringIO(csv_1.text)))) == 2
+    csv_2 = cliente_api.get(
+        "/exports/accounting", params={"formato": "csv", "limit": 2, "offset": 2}
+    )
+    assert csv_2.headers["x-has-more"] == "false"
+    assert len(list(csv.DictReader(io.StringIO(csv_2.text)))) == 1
+
+
+@pytest.mark.parametrize("estado", ["received", "processing", "needs_review", "failed"])
+def test_exportar_rechaza_estados_no_contables(cliente_api, estado):
+    """El libro es de facturas verificadas: un estado previo o fallido no se exporta."""
+    respuesta = cliente_api.get("/exports/accounting", params={"estado": estado})
+    assert respuesta.status_code == 422
+    assert "no contable" in respuesta.json()["detail"]
+
+
+def test_exportar_filtra_por_estado_contable(cliente_api, pdf_factura):
+    automatica = _subir(cliente_api, pdf_factura)  # auto_approved
+    aprobada = _subir(cliente_api, pdf_factura)
+    cliente_api.post(f"/invoices/{aprobada['id']}/review", json={"aprobar": True})
+
+    def ids_con(estado):
+        cuerpo = cliente_api.get("/exports/accounting", params={"estado": estado}).json()
+        return [f["invoice_id"] for f in cuerpo["items"]]
+
+    assert ids_con("approved") == [aprobada["id"]]
+    assert ids_con("auto_approved") == [automatica["id"]]
+    assert ids_con("corrected") == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"limit": 0}, {"limit": 501}, {"offset": -1}, {"moneda": "EURO"}, {"moneda": "E1R"}],
+)
+def test_exportar_rechaza_parametros_fuera_de_rango(cliente_api, params):
+    assert cliente_api.get("/exports/accounting", params=params).status_code == 422
+
+
+def test_exportar_ignora_facturas_sin_extraccion(cliente_api, pdf_factura):
+    creada = _subir(cliente_api, pdf_factura)
+    with db_base.crear_sesion() as sesion:  # fila huérfana: estado contable sin extracción
+        sesion.add(
+            models.Invoice(
+                filename="sin.pdf", content_type="application/pdf", status=models.APPROVED
+            )
+        )
+        sesion.commit()
+    cuerpo = cliente_api.get("/exports/accounting").json()
+    assert [f["invoice_id"] for f in cuerpo["items"]] == [creada["id"]]
+    assert cuerpo["total_disponible"] == 1
 
 
 def test_original_borrado_del_disco_da_404(cliente_api, pdf_factura, tmp_path):

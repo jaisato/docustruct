@@ -127,10 +127,15 @@ curl -s -H "$AUTH" "localhost:8040/invoices?estado=needs_review" | python -m jso
 curl -s -H "$AUTH" -X POST localhost:8040/invoices/$ID/review \
      -H 'Content-Type: application/json' -d '{"aprobar": true}'
 
-# 5) Exportar el libro registro contable de facturas aprobadas (JSON con totales
-#    agregados por divisa ISO-4217 o CSV descargable; también en la UI Gradio):
-curl -s -H "$AUTH" "localhost:8040/exports/accounting?moneda=EUR" | python -m json.tool
-curl -s -H "$AUTH" "localhost:8040/exports/accounting?formato=csv&moneda=EUR"
+# 5) Exportar el libro registro contable (solo facturas verificadas: estados
+#    auto_approved, approved y corrected; `estado=` restringe a uno de ellos) en
+#    JSON con totales por divisa ISO-4217 o CSV descargable. Paginado con
+#    limit (<= 500) y offset; los filtros se aplican antes de paginar. El JSON
+#    lleva has_more y total_disponible (en CSV, las cabeceras X-Has-More y
+#    X-Total-Disponible) y los totales son los de la página devuelta. La UI
+#    Gradio encadena las páginas y suma los totales por su cuenta.
+curl -s -H "$AUTH" "localhost:8040/exports/accounting?moneda=EUR&limit=200&offset=0" | python -m json.tool
+curl -s -D - -H "$AUTH" "localhost:8040/exports/accounting?formato=csv&moneda=EUR"
 ```
 
 ## Configuración

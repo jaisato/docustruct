@@ -36,7 +36,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
@@ -358,11 +358,30 @@ def _decimal_seguro(valor: object) -> Decimal:
     return Decimal(str(valor)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+#: Columnas numéricas del libro: las genera ``_fila_contable`` con ``f"{:.2f}"``, así
+#: que nunca llevan una fórmula y se exportan tal cual (un importe negativo de una
+#: factura rectificativa debe seguir siendo un número en la hoja de cálculo).
+_COLUMNAS_IMPORTE = frozenset({"base_imponible", "cuota_iva", "cuota_recargo", "total"})
+#: Lote de facturas que se leen de la BD por vuelta al construir el libro.
+_LOTE_EXPORTACION = 200
+
+
 def _celda_csv_segura(valor: object) -> str:
+    """Neutraliza el CSV formula injection en los campos de texto (OWASP).
+
+    Se miran los caracteres tras los espacios iniciales, porque las hojas de
+    cálculo también evalúan ``" =1+1"``.
+    """
     texto = "" if valor is None else str(valor)
-    if texto and texto[0] in ("=", "+", "-", "@", "\t", "\r"):
+    if texto.lstrip(" ")[:1] in ("=", "+", "-", "@", "\t", "\r", "\n"):
         return f"'{texto}"
     return texto
+
+
+def _celda_csv(columna: str, valor: object) -> str:
+    if columna in _COLUMNAS_IMPORTE:
+        return str(valor)
+    return _celda_csv_segura(valor)
 
 
 def _fila_contable(factura_db: models.Invoice, extraccion: models.Extraction) -> dict[str, object]:
@@ -498,7 +517,12 @@ def create_app() -> FastAPI:
         factura_db = sesion.get(models.Invoice, invoice_id)
         if factura_db is None or not factura_db.storage_key:
             raise HTTPException(404, "Original no disponible")
-        datos = storage.leer_original(factura_db.storage_key)
+        try:
+            datos = storage.leer_original(factura_db.storage_key)
+        except (FileNotFoundError, ValueError) as exc:
+            # Original borrado del disco o clave que sale del directorio: 404, no 500.
+            logger.warning("Original de %s no disponible: %s", invoice_id, exc)
+            raise HTTPException(404, "Original no disponible") from exc
         # Siempre como adjunto y sin sniffing, para que el navegador no lo
         # interprete en el origen de la API. Las filas antiguas guardaban el MIME
         # declarado por el cliente: solo se sirven tal cual los tipos admitidos.
@@ -572,9 +596,21 @@ def create_app() -> FastAPI:
         estado: str | None = None,
         moneda: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
+        offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict | Response:
-        """Libro registro de facturas recibidas verificadas (JSON o CSV descargable)."""
-        consulta = select(models.Invoice).order_by(models.Invoice.created_at.desc())
+        """Libro registro de facturas recibidas verificadas (JSON o CSV descargable).
+
+        ``limit`` y ``offset`` cuentan filas del libro, es decir, facturas que ya
+        han pasado el filtro de moneda y tienen extracción: la moneda vive en el
+        JSON de la extracción y no se puede filtrar en SQL de forma portable, así
+        que se recorren las facturas por lotes hasta llenar la página.
+        """
+        consulta = (
+            select(models.Invoice)
+            # Una consulta para todas las extracciones del lote, no una por factura.
+            .options(selectinload(models.Invoice.extractions))
+            .order_by(models.Invoice.created_at.desc(), models.Invoice.id)
+        )
         if estado is not None:
             if estado not in models.ESTADOS:
                 raise HTTPException(422, f"Estado desconocido: {estado}")
@@ -583,23 +619,37 @@ def create_app() -> FastAPI:
             consulta = consulta.where(models.Invoice.status.in_(_ESTADOS_CONTABLES))
 
         moneda_filtro = moneda.strip().upper() if moneda else None
-        facturas_db = sesion.scalars(consulta.limit(limit)).all()
         filas: list[dict[str, object]] = []
-        for factura_db in facturas_db:
-            extraccion = _ultima_extraccion(factura_db)
-            if extraccion is None or not extraccion.factura:
-                continue
-            fila = _fila_contable(factura_db, extraccion)
-            if moneda_filtro and str(fila["moneda"]).upper() != moneda_filtro:
-                continue
-            filas.append(fila)
+        por_saltar = offset
+        desplazamiento_bd = 0
+        while len(filas) < limit:
+            lote = sesion.scalars(
+                consulta.limit(_LOTE_EXPORTACION).offset(desplazamiento_bd)
+            ).all()
+            desplazamiento_bd += len(lote)
+            for factura_db in lote:
+                extraccion = _ultima_extraccion(factura_db)
+                if extraccion is None or not extraccion.factura:
+                    continue
+                fila = _fila_contable(factura_db, extraccion)
+                if moneda_filtro and str(fila["moneda"]).upper() != moneda_filtro:
+                    continue
+                if por_saltar:
+                    por_saltar -= 1
+                    continue
+                filas.append(fila)
+                if len(filas) == limit:
+                    break
+            sesion.expunge_all()  # no acumular en la sesión todo lo ya recorrido
+            if len(lote) < _LOTE_EXPORTACION:
+                break
 
         if formato == "csv":
             buffer = io.StringIO()
             escritor = csv.writer(buffer)
             escritor.writerow(_COLUMNAS_CONTABLES)
             for fila in filas:
-                escritor.writerow([_celda_csv_segura(fila[col]) for col in _COLUMNAS_CONTABLES])
+                escritor.writerow([_celda_csv(col, fila[col]) for col in _COLUMNAS_CONTABLES])
             return Response(
                 content=buffer.getvalue().encode("utf-8"),
                 media_type="text/csv; charset=utf-8",

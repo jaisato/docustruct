@@ -1,6 +1,7 @@
 """Tests de la API con TestClient y extractor VLM mockeado (sin red ni GPU)."""
 
 import copy
+import csv
 import io
 import logging
 from decimal import Decimal
@@ -409,3 +410,56 @@ def test_exportar_libro_contable_json_y_csv(cliente_api, pdf_factura, factura_va
 
     invalido = cliente_api.get("/exports/accounting", params={"estado": "inexistente"})
     assert invalido.status_code == 422
+
+
+def test_exportar_csv_conserva_importes_negativos(cliente_api, pdf_factura, factura_valida):
+    """Una rectificativa (importes negativos) sigue siendo numérica en el CSV."""
+    creada = _subir(cliente_api, pdf_factura)
+    corregida = factura_valida.model_dump(mode="json")
+    for desglose in corregida["desglose_iva"]:
+        desglose["base"] = str(-Decimal(str(desglose["base"])))
+        desglose["cuota"] = str(-Decimal(str(desglose["cuota"])))
+    corregida["total"] = str(-Decimal(str(corregida["total"])))
+    corregida["emisor"]["nombre"] = "  =HYPERLINK(\"http://x\")"
+    corregida["numero_factura"] = "-R-0001"
+    cliente_api.post(f"/invoices/{creada['id']}/review", json={"factura": corregida})
+
+    texto = cliente_api.get("/exports/accounting", params={"formato": "csv"}).text
+    filas = list(csv.DictReader(io.StringIO(texto)))
+    assert len(filas) == 1
+    assert Decimal(filas[0]["total"]) == -factura_valida.total
+    assert Decimal(filas[0]["base_imponible"]) < 0
+    # Los campos de texto se siguen neutralizando, también con espacios delante.
+    assert filas[0]["numero_factura"] == "'-R-0001"
+    assert filas[0]["emisor_nombre"].startswith("'")
+
+
+def test_exportar_pagina_tras_filtrar_por_moneda(
+    monkeypatch, cliente_api, pdf_factura, factura_valida
+):
+    """``limit``/``offset`` cuentan filas del libro, no facturas antes del filtro."""
+    monkeypatch.setattr("docustruct.api.app._LOTE_EXPORTACION", 1)
+    ids = [_subir(cliente_api, pdf_factura)["id"] for _ in range(4)]
+    en_usd = factura_valida.model_dump(mode="json")
+    en_usd["moneda"] = "USD"
+    # La más antigua pasa a USD: con el límite aplicado antes del filtro no salía.
+    cliente_api.post(f"/invoices/{ids[0]}/review", json={"factura": en_usd})
+
+    usd = cliente_api.get("/exports/accounting", params={"moneda": "usd", "limit": 1}).json()
+    assert [f["invoice_id"] for f in usd["items"]] == [ids[0]]
+
+    eur = cliente_api.get(
+        "/exports/accounting", params={"moneda": "EUR", "limit": 2, "offset": 1}
+    ).json()
+    assert [f["invoice_id"] for f in eur["items"]] == [ids[2], ids[1]]
+    todas = cliente_api.get("/exports/accounting", params={"limit": 500}).json()
+    assert todas["total"] == 4
+    assert todas["totales"] is None  # dos monedas: no hay un total único
+
+
+def test_original_borrado_del_disco_da_404(cliente_api, pdf_factura, tmp_path):
+    creada = _subir(cliente_api, pdf_factura)
+    for fichero in (tmp_path / "originales").rglob("*.pdf"):
+        fichero.unlink()
+    respuesta = cliente_api.get(f"/invoices/{creada['id']}/file")
+    assert respuesta.status_code == 404

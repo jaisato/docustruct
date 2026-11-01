@@ -20,11 +20,14 @@ cuanto lo recibido supera el límite de la ruta (cuerpos ``chunked`` incluidos);
 ``exigir_token`` queda como dependencia de defensa en profundidad.
 """
 
+import csv
+import io
 import logging
 import secrets
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
-from typing import Annotated
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile, status
@@ -328,6 +331,71 @@ def _ultima_extraccion(factura_db: models.Invoice) -> models.Extraction | None:
     return factura_db.extractions[-1] if factura_db.extractions else None
 
 
+_ESTADOS_CONTABLES = (models.AUTO_APPROVED, models.APPROVED, models.CORRECTED)
+_COLUMNAS_CONTABLES = (
+    "invoice_id",
+    "estado",
+    "origen_extraccion",
+    "numero_factura",
+    "fecha_emision",
+    "fecha_vencimiento",
+    "emisor_nombre",
+    "emisor_nif",
+    "receptor_nombre",
+    "receptor_nif",
+    "base_imponible",
+    "cuota_iva",
+    "cuota_recargo",
+    "total",
+    "moneda",
+    "validacion_ok",
+)
+
+
+def _decimal_seguro(valor: object) -> Decimal:
+    if valor in (None, ""):
+        return Decimal("0.00")
+    return Decimal(str(valor)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _celda_csv_segura(valor: object) -> str:
+    texto = "" if valor is None else str(valor)
+    if texto and texto[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{texto}"
+    return texto
+
+
+def _fila_contable(factura_db: models.Invoice, extraccion: models.Extraction) -> dict[str, object]:
+    factura = extraccion.factura or {}
+    emisor = factura.get("emisor") or {}
+    receptor = factura.get("receptor") or {}
+    desglose = factura.get("desglose_iva") or []
+    base = sum((_decimal_seguro(d.get("base")) for d in desglose), Decimal("0.00"))
+    cuota_iva = sum((_decimal_seguro(d.get("cuota")) for d in desglose), Decimal("0.00"))
+    cuota_recargo = sum(
+        (_decimal_seguro(d.get("cuota_recargo")) for d in desglose), Decimal("0.00")
+    )
+    total = _decimal_seguro(factura.get("total"))
+    return {
+        "invoice_id": factura_db.id,
+        "estado": factura_db.status,
+        "origen_extraccion": extraccion.origen,
+        "numero_factura": str(factura.get("numero_factura") or ""),
+        "fecha_emision": str(factura.get("fecha_emision") or ""),
+        "fecha_vencimiento": str(factura.get("fecha_vencimiento") or ""),
+        "emisor_nombre": str(emisor.get("nombre") or ""),
+        "emisor_nif": str(emisor.get("nif") or ""),
+        "receptor_nombre": str(receptor.get("nombre") or ""),
+        "receptor_nif": str(receptor.get("nif") or ""),
+        "base_imponible": f"{base:.2f}",
+        "cuota_iva": f"{cuota_iva:.2f}",
+        "cuota_recargo": f"{cuota_recargo:.2f}",
+        "total": f"{total:.2f}",
+        "moneda": str(factura.get("moneda") or "EUR"),
+        "validacion_ok": bool((extraccion.validacion or {}).get("ok", False)),
+    }
+
+
 def create_app() -> FastAPI:
     """Construye la aplicación FastAPI (factoría para tests y ASGI)."""
     app = FastAPI(
@@ -496,6 +564,90 @@ def create_app() -> FastAPI:
         factura_db.status = models.CORRECTED if cambios else models.APPROVED
         sesion.commit()
         return {**_resumen(factura_db), "correcciones": len(cambios)}
+
+    @app.get("/exports/accounting", response_model=None)
+    def exportar_libro_contable(
+        sesion: SesionBD,
+        formato: Literal["json", "csv"] = "json",
+        estado: str | None = None,
+        moneda: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    ) -> dict | Response:
+        """Libro registro de facturas recibidas verificadas (JSON o CSV descargable)."""
+        consulta = select(models.Invoice).order_by(models.Invoice.created_at.desc())
+        if estado is not None:
+            if estado not in models.ESTADOS:
+                raise HTTPException(422, f"Estado desconocido: {estado}")
+            consulta = consulta.where(models.Invoice.status == estado)
+        else:
+            consulta = consulta.where(models.Invoice.status.in_(_ESTADOS_CONTABLES))
+
+        moneda_filtro = moneda.strip().upper() if moneda else None
+        facturas_db = sesion.scalars(consulta.limit(limit)).all()
+        filas: list[dict[str, object]] = []
+        for factura_db in facturas_db:
+            extraccion = _ultima_extraccion(factura_db)
+            if extraccion is None or not extraccion.factura:
+                continue
+            fila = _fila_contable(factura_db, extraccion)
+            if moneda_filtro and str(fila["moneda"]).upper() != moneda_filtro:
+                continue
+            filas.append(fila)
+
+        if formato == "csv":
+            buffer = io.StringIO()
+            escritor = csv.writer(buffer)
+            escritor.writerow(_COLUMNAS_CONTABLES)
+            for fila in filas:
+                escritor.writerow([_celda_csv_segura(fila[col]) for col in _COLUMNAS_CONTABLES])
+            return Response(
+                content=buffer.getvalue().encode("utf-8"),
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    "Content-Disposition": 'attachment; filename="libro_facturas.csv"',
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+
+        por_moneda: dict[str, dict[str, Decimal]] = {}
+        for f in filas:
+            divisa = str(f["moneda"]).upper()
+            acum = por_moneda.setdefault(
+                divisa,
+                {
+                    "base_imponible": Decimal("0.00"),
+                    "cuota_iva": Decimal("0.00"),
+                    "cuota_recargo": Decimal("0.00"),
+                    "total": Decimal("0.00"),
+                },
+            )
+            acum["base_imponible"] += Decimal(str(f["base_imponible"]))
+            acum["cuota_iva"] += Decimal(str(f["cuota_iva"]))
+            acum["cuota_recargo"] += Decimal(str(f["cuota_recargo"]))
+            acum["total"] += Decimal(str(f["total"]))
+
+        totales_por_moneda = {
+            divisa: {k: f"{v:.2f}" for k, v in acum.items()}
+            for divisa, acum in por_moneda.items()
+        }
+        if not totales_por_moneda:
+            totales_unicos: dict[str, str] | None = {
+                "base_imponible": "0.00",
+                "cuota_iva": "0.00",
+                "cuota_recargo": "0.00",
+                "total": "0.00",
+            }
+        elif len(totales_por_moneda) == 1:
+            totales_unicos = next(iter(totales_por_moneda.values()))
+        else:
+            totales_unicos = None
+
+        return {
+            "total": len(filas),
+            "totales": totales_unicos,
+            "totales_por_moneda": totales_por_moneda,
+            "items": filas,
+        }
 
     return app
 

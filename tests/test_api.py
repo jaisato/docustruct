@@ -378,3 +378,33 @@ def test_desarrollo_sin_token_avisa_y_deja_pasar(monkeypatch, caplog):
     ):
         assert cliente.get("/invoices").status_code == 200
     assert "SIN autenticación" in caplog.text
+
+
+def test_exportar_libro_contable_json_y_csv(cliente_api, pdf_factura, factura_valida):
+    creada = _subir(cliente_api, pdf_factura)
+    corregida = factura_valida.model_dump(mode="json")
+    corregida["emisor"]["nombre"] = "=SUM(A1:A2)"
+    cliente_api.post(f"/invoices/{creada['id']}/review", json={"factura": corregida})
+
+    res_json = cliente_api.get("/exports/accounting")
+    assert res_json.status_code == 200
+    cuerpo = res_json.json()
+    assert cuerpo["total"] == 1
+    fila = cuerpo["items"][0]
+    assert fila["invoice_id"] == creada["id"]
+    assert fila["estado"] == "corrected"
+    assert fila["origen_extraccion"] == "revision_humana"
+    assert Decimal(fila["total"]) == factura_valida.total
+    assert Decimal(cuerpo["totales"]["total"]) == factura_valida.total
+
+    res_csv = cliente_api.get("/exports/accounting", params={"formato": "csv"})
+    assert res_csv.status_code == 200
+    assert res_csv.headers["content-type"].startswith("text/csv")
+    assert res_csv.headers["x-content-type-options"] == "nosniff"
+    texto_csv = res_csv.text
+    assert "invoice_id,estado,origen_extraccion" in texto_csv
+    # Escapado contra CSV formula injection
+    assert "'=SUM(A1:A2)" in texto_csv
+
+    invalido = cliente_api.get("/exports/accounting", params={"estado": "inexistente"})
+    assert invalido.status_code == 422

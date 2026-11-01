@@ -130,7 +130,7 @@ curl -s -H "$AUTH" -X POST localhost:8040/invoices/$ID/review \
 # 5) Exportar el libro registro contable de facturas aprobadas (JSON con totales
 #    agregados por divisa ISO-4217 o CSV descargable; también en la UI Gradio):
 curl -s -H "$AUTH" "localhost:8040/exports/accounting?moneda=EUR" | python -m json.tool
-curl -s -H "$AUTH" "localhost:8040/exports/accounting?formato=csv&fecha_desde=2026-01-01"
+curl -s -H "$AUTH" "localhost:8040/exports/accounting?formato=csv&moneda=EUR"
 ```
 
 ## Configuración

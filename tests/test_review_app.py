@@ -111,3 +111,4 @@ def test_resumen_y_csv_libro_contable(api_falsa, token_api):
     csv_txt = exportar_csv_contable("eur")
     assert "F-2026-01,121.00" in csv_txt
     assert api_falsa.calls.last.request.url.params["formato"] == "csv"
+    assert api_falsa.calls.last.request.url.params["limit"] == "500"

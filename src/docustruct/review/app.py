@@ -135,7 +135,7 @@ def resumen_libro_contable(moneda: str = "") -> tuple[str, list[list[str]]]:
 
 def exportar_csv_contable(moneda: str = "") -> str:
     """Descarga el libro registro contable en formato CSV desde GET /exports/accounting."""
-    params: dict[str, str | int] = {"formato": "csv", "limit": 1000}
+    params: dict[str, str | int] = {"formato": "csv", "limit": 500}
     if moneda and moneda.strip():
         params["moneda"] = moneda.strip().upper()
     with _api() as api:

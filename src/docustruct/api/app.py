@@ -11,6 +11,8 @@ Endpoints:
   la UI de revisión).
 * ``POST /invoices/{id}/review``: aprobación o corrección humana; guarda el
   diff campo a campo en ``corrections`` (dataset del data flywheel).
+* ``GET /exports/accounting``: libro registro contable de las facturas
+  verificadas, en JSON o CSV, paginado y filtrable por estado y moneda.
 * ``GET /health``: sonda de vida.
 
 Todos los endpoints salvo ``/health`` exigen ``Authorization: Bearer
@@ -35,8 +37,8 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import Select, func, select
+from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
@@ -362,8 +364,6 @@ def _decimal_seguro(valor: object) -> Decimal:
 #: que nunca llevan una fórmula y se exportan tal cual (un importe negativo de una
 #: factura rectificativa debe seguir siendo un número en la hoja de cálculo).
 _COLUMNAS_IMPORTE = frozenset({"base_imponible", "cuota_iva", "cuota_recargo", "total"})
-#: Lote de facturas que se leen de la BD por vuelta al construir el libro.
-_LOTE_EXPORTACION = 200
 
 
 def _celda_csv_segura(valor: object) -> str:
@@ -413,6 +413,39 @@ def _fila_contable(factura_db: models.Invoice, extraccion: models.Extraction) ->
         "moneda": str(factura.get("moneda") or "EUR"),
         "validacion_ok": bool((extraccion.validacion or {}).get("ok", False)),
     }
+
+
+def _filtrar_libro_contable(consulta: Select, estados: Iterable[str], moneda: str | None) -> Select:
+    """Añade a ``consulta`` (desde ``Invoice``) la última extracción y los filtros del libro.
+
+    Todo va en SQL, antes de ``limit``/``offset``: con el filtro de moneda aplicado
+    en Python tras el ``LIMIT``, una página de un libro con varias divisas perdía
+    facturas. La última extracción de cada factura se resuelve con una subconsulta
+    correlacionada (la más reciente por ``created_at`` y, a igualdad, por id) y se
+    une como segunda entidad, así que las filas salen como ``(Invoice,
+    Extraction)`` sin una consulta más por factura. ``moneda`` se compara con el
+    JSON de esa extracción (``JSON_EXTRACT`` en SQLite, ``->>`` en PostgreSQL) con
+    el mismo ``EUR`` por defecto que ``_fila_contable``.
+    """
+    ultima = (
+        select(models.Extraction.id)
+        .where(models.Extraction.invoice_id == models.Invoice.id)
+        .order_by(models.Extraction.created_at.desc(), models.Extraction.id.desc())
+        .limit(1)
+        .correlate(models.Invoice)
+        .scalar_subquery()
+    )
+    consulta = (
+        consulta.join(models.Extraction, models.Extraction.id == ultima)
+        .where(models.Invoice.status.in_(tuple(estados)))
+        .where(models.Extraction.factura.is_not(None))
+    )
+    if moneda:
+        divisa = func.upper(
+            func.coalesce(func.nullif(models.Extraction.factura["moneda"].as_string(), ""), "EUR")
+        )
+        consulta = consulta.where(divisa == moneda)
+    return consulta
 
 
 def create_app() -> FastAPI:
@@ -594,55 +627,49 @@ def create_app() -> FastAPI:
         sesion: SesionBD,
         formato: Literal["json", "csv"] = "json",
         estado: str | None = None,
-        moneda: str | None = None,
+        moneda: Annotated[str | None, Query(pattern=r"^[A-Za-z]{3}$")] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict | Response:
-        """Libro registro de facturas recibidas verificadas (JSON o CSV descargable).
+        """Libro registro de facturas verificadas (JSON o CSV descargable), paginado.
 
-        ``limit`` y ``offset`` cuentan filas del libro, es decir, facturas que ya
-        han pasado el filtro de moneda y tienen extracción: la moneda vive en el
-        JSON de la extracción y no se puede filtrar en SQL de forma portable, así
-        que se recorren las facturas por lotes hasta llenar la página.
+        Solo entran los estados contables (``auto_approved``, ``approved`` y
+        ``corrected``); ``estado`` restringe a uno de ellos y cualquier otro
+        valor es un 422: una factura ``received`` o ``needs_review`` aún no está
+        verificada y no pertenece al libro. Los filtros se aplican en SQL, antes
+        de ``limit``/``offset`` (ver ``_filtrar_libro_contable``), así que
+        ``moneda`` no pierde facturas aunque el libro mezcle divisas.
+
+        ``totales`` y ``totales_por_moneda`` suman solo la página devuelta;
+        ``total_disponible`` y ``has_more`` (en CSV, las cabeceras
+        ``X-Total-Disponible`` y ``X-Has-More``) dicen si hay que pedir la
+        siguiente página con ``offset``.
         """
-        consulta = (
-            select(models.Invoice)
-            # Una consulta para todas las extracciones del lote, no una por factura.
-            .options(selectinload(models.Invoice.extractions))
-            .order_by(models.Invoice.created_at.desc(), models.Invoice.id)
+        if estado is not None and estado not in _ESTADOS_CONTABLES:
+            raise HTTPException(
+                422,
+                f"Estado no contable: {estado} (admitidos: {', '.join(_ESTADOS_CONTABLES)})",
+            )
+        estados = (estado,) if estado else _ESTADOS_CONTABLES
+        moneda_filtro = moneda.upper() if moneda else None
+        total_disponible = (
+            sesion.scalar(
+                _filtrar_libro_contable(
+                    select(func.count()).select_from(models.Invoice), estados, moneda_filtro
+                )
+            )
+            or 0
         )
-        if estado is not None:
-            if estado not in models.ESTADOS:
-                raise HTTPException(422, f"Estado desconocido: {estado}")
-            consulta = consulta.where(models.Invoice.status == estado)
-        else:
-            consulta = consulta.where(models.Invoice.status.in_(_ESTADOS_CONTABLES))
-
-        moneda_filtro = moneda.strip().upper() if moneda else None
-        filas: list[dict[str, object]] = []
-        por_saltar = offset
-        desplazamiento_bd = 0
-        while len(filas) < limit:
-            lote = sesion.scalars(
-                consulta.limit(_LOTE_EXPORTACION).offset(desplazamiento_bd)
-            ).all()
-            desplazamiento_bd += len(lote)
-            for factura_db in lote:
-                extraccion = _ultima_extraccion(factura_db)
-                if extraccion is None or not extraccion.factura:
-                    continue
-                fila = _fila_contable(factura_db, extraccion)
-                if moneda_filtro and str(fila["moneda"]).upper() != moneda_filtro:
-                    continue
-                if por_saltar:
-                    por_saltar -= 1
-                    continue
-                filas.append(fila)
-                if len(filas) == limit:
-                    break
-            sesion.expunge_all()  # no acumular en la sesión todo lo ya recorrido
-            if len(lote) < _LOTE_EXPORTACION:
-                break
+        pares = sesion.execute(
+            _filtrar_libro_contable(
+                select(models.Invoice, models.Extraction), estados, moneda_filtro
+            )
+            .order_by(models.Invoice.created_at.desc(), models.Invoice.id)
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        filas = [_fila_contable(factura_db, extraccion) for factura_db, extraccion in pares]
+        has_more = offset + len(filas) < total_disponible
 
         if formato == "csv":
             buffer = io.StringIO()
@@ -656,6 +683,8 @@ def create_app() -> FastAPI:
                 headers={
                     "Content-Disposition": 'attachment; filename="libro_facturas.csv"',
                     "X-Content-Type-Options": "nosniff",
+                    "X-Total-Disponible": str(total_disponible),
+                    "X-Has-More": "true" if has_more else "false",
                 },
             )
 
@@ -694,6 +723,10 @@ def create_app() -> FastAPI:
 
         return {
             "total": len(filas),
+            "total_disponible": total_disponible,
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
             "totales": totales_unicos,
             "totales_por_moneda": totales_por_moneda,
             "items": filas,

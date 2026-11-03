@@ -4,12 +4,15 @@ Todos los ajustes se leen de variables de entorno con prefijo ``DS_``
 (por ejemplo ``DS_VLM_BASE_URL``) o de un fichero ``.env`` local.
 """
 
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
 class Ajustes(BaseSettings):
@@ -35,9 +38,10 @@ class Ajustes(BaseSettings):
     queue_inline: bool = False
 
     # --- Almacenamiento de originales -----------------------------------
-    #: ``minio`` es el nombre histórico del backend S3: sirve para cualquier
-    #: almacén compatible con S3 (RustFS en el compose).
-    storage_backend: Literal["local", "minio"] = "local"
+    #: ``s3`` sirve para cualquier almacén compatible con S3 (RustFS en el
+    #: compose). ``minio``, el valor anterior, se acepta como alias obsoleto:
+    #: se normaliza a ``s3`` y avisa en el log.
+    storage_backend: Literal["local", "s3"] = "local"
     storage_dir: Path = Path("./data/originales")
     s3_endpoint: str = "http://localhost:9002"
     s3_bucket: str = "docustruct"
@@ -77,6 +81,18 @@ class Ajustes(BaseSettings):
     def _token_vacio_es_none(cls, valor: object) -> object:
         """``DS_API_TOKEN=`` (vacío) equivale a no configurar token."""
         return None if isinstance(valor, str) and not valor.strip() else valor
+
+    @field_validator("storage_backend", mode="before")
+    @classmethod
+    def _minio_es_s3(cls, valor: object) -> object:
+        """``minio`` sigue valiendo (un ``.env`` anterior no se rompe), pero como ``s3``."""
+        if valor != "minio":
+            return valor
+        logger.warning(
+            "DS_STORAGE_BACKEND=minio está obsoleto y se trata como s3, que sirve para "
+            "cualquier almacén compatible con S3: cambia el valor a s3"
+        )
+        return "s3"
 
 
 @lru_cache

@@ -36,9 +36,9 @@ x-env-comun: &env-comun
   DS_DATABASE_URL: postgresql+psycopg://docustruct:${POSTGRES_PASSWORD:?ver .env.example}@postgres:5432/docustruct
   DS_REDIS_URL: *redis-url
   DS_QUEUE_INLINE: "false"
-  # "minio" es el nombre histórico del backend S3: sirve para cualquier almacén
-  # compatible con S3, aquí el servicio rustfs.
-  DS_STORAGE_BACKEND: minio
+  # Backend S3: sirve para cualquier almacén compatible con S3, aquí el servicio
+  # rustfs.
+  DS_STORAGE_BACKEND: s3
   DS_S3_ENDPOINT: http://rustfs:9000
   DS_S3_BUCKET: docustruct
   DS_S3_ACCESS_KEY: *s3-access-key

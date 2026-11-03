@@ -1,9 +1,10 @@
 """Almacenamiento del documento original: filesystem local o S3 compatible por flag.
 
 ``DS_STORAGE_BACKEND=local`` (por defecto) guarda en ``DS_STORAGE_DIR``;
-``DS_STORAGE_BACKEND=minio`` usa boto3 (extra ``[s3]``, import perezoso)
-contra el endpoint S3 configurado: cualquier almacén compatible con S3 (RustFS
-en el compose). ``minio`` es solo el nombre histórico del backend.
+``DS_STORAGE_BACKEND=s3`` usa boto3 (extra ``[s3]``, import perezoso) contra el
+endpoint S3 configurado: cualquier almacén compatible con S3 (RustFS en el
+compose). ``minio``, el valor anterior, llega aquí ya normalizado a ``s3``
+(ver ``config``).
 
 ``leer_original`` traduce los fallos de los dos backends a dos excepciones del
 dominio: ``OriginalNoEncontrado`` si el original no está (fichero local
@@ -71,7 +72,7 @@ def guardar_original(invoice_id: str, filename: str, datos: bytes) -> str:
     ):
         raise ValueError("Identificador de factura no válido")
     clave = f"{invoice_id}/{normalizar_nombre(filename)}"
-    if ajustes.storage_backend == "minio":
+    if ajustes.storage_backend == "s3":
         cliente = _cliente_s3(ajustes)
         try:  # crea el bucket si no existe (idempotente)
             cliente.head_bucket(Bucket=ajustes.s3_bucket)
@@ -122,7 +123,7 @@ def leer_original(storage_key: str) -> bytes:
     ``DS_STORAGE_DIR`` sigue siendo un ``ValueError``.
     """
     ajustes = get_settings()
-    if ajustes.storage_backend == "minio":
+    if ajustes.storage_backend == "s3":
         return _leer_s3(ajustes, storage_key)
     ruta = _ruta_local(ajustes.storage_dir, storage_key)
     try:

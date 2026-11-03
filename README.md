@@ -167,7 +167,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |
 | `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
-| `DS_STORAGE_BACKEND` | `local` | `local` o `minio`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`; el valor conserva el nombre histórico) |
+| `DS_STORAGE_BACKEND` | `local` (`s3` en compose) | `local` o `s3`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`). `minio`, el valor anterior, sigue valiendo como alias de `s3`, pero está obsoleto y avisa en el log |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 

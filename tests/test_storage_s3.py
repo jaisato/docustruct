@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(not ENDPOINT, reason="sin DS_TEST_S3_ENDPOINT no
 def ajustes_s3(entorno_pruebas, monkeypatch):
     """Ajustes reales con el backend S3 y un bucket de usar y tirar."""
     pytest.importorskip("boto3")
-    monkeypatch.setenv("DS_STORAGE_BACKEND", "minio")
+    monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
     monkeypatch.setenv("DS_S3_ENDPOINT", ENDPOINT)
     monkeypatch.setenv("DS_S3_BUCKET", f"docustruct-test-{uuid.uuid4().hex[:12]}")
     get_settings.cache_clear()

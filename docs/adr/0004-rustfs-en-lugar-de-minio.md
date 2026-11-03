@@ -47,7 +47,8 @@ Los nombres de la configuración se conservan:
 
 - Las variables de la aplicación (`DS_STORAGE_BACKEND=minio`, `DS_S3_*`) no
   cambian, para no romper ninguna configuración existente; `minio` queda como
-  nombre histórico del backend S3.
+  nombre histórico del backend S3 (después llegó el valor neutral `s3`: ver
+  Consecuencias).
 - Las credenciales del host pasan a `RUSTFS_ACCESS_KEY` y `RUSTFS_SECRET_KEY`.
   Si faltan, compose lee `MINIO_ROOT_USER` y `MINIO_ROOT_PASSWORD`, así que un
   `.env` anterior sigue valiendo. Si una credencial no está con ninguno de los
@@ -72,4 +73,6 @@ Los nombres de la configuración se conservan:
   (README > Configuración).
 - (−) RustFS es un proyecto más joven que MinIO; la versión fijada acota el
   riesgo.
-- Pendiente: un valor de backend neutral (`s3`) como alias de `minio`.
+- Hecho después: `s3` es el valor neutral del backend (el que fija el
+  compose) y `minio` queda como alias obsoleto, que se normaliza a `s3` con un
+  aviso en el log, así que un `.env` anterior sigue valiendo.

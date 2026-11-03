@@ -181,7 +181,7 @@ desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
 | `DS_API_TOKEN` | Token de la API; compose también se lo pasa a la UI de revisión |
 | `REDIS_PASSWORD` | `requirepass` de Redis (API, worker y healthcheck) |
 | `POSTGRES_PASSWORD` | Contraseña del usuario `docustruct` de PostgreSQL |
-| `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` | Credenciales de RustFS (también las usa la API). Si faltan, compose lee `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`: un `.env` anterior sigue valiendo |
+| `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` | Credenciales de RustFS (también las usa la API). Si faltan, compose lee `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`: un `.env` anterior sigue valiendo. Sin ninguna, RustFS se niega a arrancar, y con él la API y el worker |
 | `API_BIND_ADDRESS` / `REVIEW_UI_BIND_ADDRESS` | Interfaz del host para la API (8040) y la UI (7861); por defecto `127.0.0.1` |
 | `IMAGE_TAG` | Etiqueta de `ghcr.io/jaisato/docustruct` para `api`, `worker` y `review-ui`; por defecto `latest`. En el VPS la exporta cada despliegue: no la fijes en su `.env` (ver [Despliegue a producción](#despliegue-a-producción)) |
 

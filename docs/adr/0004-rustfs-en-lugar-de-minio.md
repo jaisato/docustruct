@@ -50,9 +50,13 @@ Los nombres de la configuración se conservan:
   nombre histórico del backend S3.
 - Las credenciales del host pasan a `RUSTFS_ACCESS_KEY` y `RUSTFS_SECRET_KEY`.
   Si faltan, compose lee `MINIO_ROOT_USER` y `MINIO_ROOT_PASSWORD`, así que un
-  `.env` anterior sigue valiendo. Si una de las dos credenciales no está con
-  ninguno de los dos nombres, compose no arranca: RustFS nunca se levanta con
-  su clave por defecto.
+  `.env` anterior sigue valiendo. Si una credencial no está con ninguno de los
+  dos nombres, RustFS la recibe vacía y se niega a arrancar (y con él la API y
+  el worker, que esperan a que esté sano): nunca se levanta con su clave por
+  defecto. Compose no puede rechazarlo antes: con un `:?` en el valor de
+  reserva (`${RUSTFS_ACCESS_KEY:-${MINIO_ROOT_USER:?…}}`), Compose 2.38, el de
+  los runners de GitHub, lo evalúa aunque no se use y exigiría siempre los
+  nombres de MinIO.
 
 ## Consecuencias
 

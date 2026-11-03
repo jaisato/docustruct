@@ -24,11 +24,13 @@ x-imagen: &imagen ghcr.io/jaisato/docustruct:${IMAGE_TAG:-latest}
 
 x-redis-url: &redis-url redis://:${REDIS_PASSWORD:?ver .env.example}@redis:6379/0
 
-# Credenciales de RustFS, que también usa la API. Sin los nombres nuevos se
-# leen los de MinIO, para que un .env anterior siga valiendo; sin ninguno de
-# los dos, compose no arranca.
-x-s3-access-key: &s3-access-key ${RUSTFS_ACCESS_KEY:-${MINIO_ROOT_USER:?falta RUSTFS_ACCESS_KEY, ver .env.example}}
-x-s3-secret-key: &s3-secret-key ${RUSTFS_SECRET_KEY:-${MINIO_ROOT_PASSWORD:?falta RUSTFS_SECRET_KEY, ver .env.example}}
+# Credenciales de RustFS, que también usa la API: RUSTFS_*, o las de MinIO si
+# faltan, para que un .env anterior siga valiendo. Sin ninguna llegan vacías y
+# RustFS se niega a arrancar (nunca usa su clave por defecto), y con él la API
+# y el worker. El valor de reserva no lleva `:?` porque Compose 2.38 (el de
+# los runners de GitHub) lo evalúa aunque no se use y exigiría siempre MINIO_*.
+x-s3-access-key: &s3-access-key ${RUSTFS_ACCESS_KEY:-${MINIO_ROOT_USER:-}}
+x-s3-secret-key: &s3-secret-key ${RUSTFS_SECRET_KEY:-${MINIO_ROOT_PASSWORD:-}}
 
 x-env-comun: &env-comun
   DS_DATABASE_URL: postgresql+psycopg://docustruct:${POSTGRES_PASSWORD:?ver .env.example}@postgres:5432/docustruct

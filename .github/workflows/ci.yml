@@ -83,6 +83,11 @@ jobs:
             MINIO_ROOT_USER=ci-minio MINIO_ROOT_PASSWORD=ci-minio-de-validacion)" = \
             '"ci-minio","ci-minio-de-validacion","ci-minio","ci-minio-de-validacion"'
           test "$(claves -u RUSTFS_ACCESS_KEY -u RUSTFS_SECRET_KEY)" = '"","","",""'
+          # La API y el worker usan el backend S3 con su valor neutral, s3 (minio es
+          # un alias obsoleto que avisa en el log).
+          test "$(docker compose config --format json | jq -r '
+            [.services.api, .services.worker | .environment.DS_STORAGE_BACKEND]
+            | map(tojson) | join(",")')" = '"s3","s3"'
           # api, worker y review-ui han de resolver a la imagen de GHCR con IMAGE_TAG,
           # que es lo que exporta el despliegue (deploy-vps) en el VPS.
           test "$(IMAGE_TAG=1.2.3 docker compose config --images | grep -c '^ghcr.io/jaisato/docustruct:1.2.3$')" = 3

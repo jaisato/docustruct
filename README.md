@@ -167,7 +167,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |
 | `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
-| `DS_STORAGE_BACKEND` | `local` | `local` o `minio`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`; el valor conserva el nombre histórico) |
+| `DS_STORAGE_BACKEND` | `local` (`s3` en compose) | `local` o `s3`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`). `minio`, el valor anterior, sigue valiendo como alias de `s3`, pero está obsoleto y avisa en el log |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
@@ -454,3 +454,9 @@ recibido lo supera. Después, `subir_factura` comprueba el tamaño exacto del
 fichero y responde 413 si pasa de `DS_MAX_UPLOAD_MB`.
 `GET /invoices/{id}/file` sirve el original siempre como adjunto
 (`Content-Disposition: attachment`) y con `X-Content-Type-Options: nosniff`.
+Si el original no está en el almacén (fichero borrado del disco u objeto que
+falta en S3: `NoSuchKey` o 404), responde 404. Si lo que falla es el almacén
+(credenciales, bucket inexistente, conexión, permisos o E/S del disco), responde
+503 `Almacén de originales no disponible`: el original puede seguir existiendo.
+En los dos casos el log identifica la factura por su id, sin la clave del objeto
+(lleva el nombre del fichero), el endpoint ni las credenciales.

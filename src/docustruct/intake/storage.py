@@ -1,14 +1,30 @@
 """Almacenamiento del documento original: filesystem local o S3 compatible por flag.
 
 ``DS_STORAGE_BACKEND=local`` (por defecto) guarda en ``DS_STORAGE_DIR``;
-``DS_STORAGE_BACKEND=minio`` usa boto3 (extra ``[s3]``, import perezoso)
-contra el endpoint S3 configurado: cualquier almacén compatible con S3 (RustFS
-en el compose). ``minio`` es solo el nombre histórico del backend.
+``DS_STORAGE_BACKEND=s3`` usa boto3 (extra ``[s3]``, import perezoso) contra el
+endpoint S3 configurado: cualquier almacén compatible con S3 (RustFS en el
+compose). ``minio``, el valor anterior, llega aquí ya normalizado a ``s3``
+(ver ``config``).
+
+``leer_original`` traduce los fallos de los dos backends a dos excepciones del
+dominio: ``OriginalNoEncontrado`` si el original no está (fichero local
+inexistente, ``NoSuchKey`` o 404 de S3) y ``AlmacenNoDisponible`` si el almacén
+falla por cualquier otro motivo (credenciales, bucket inexistente, conexión,
+permisos o E/S del disco). Sus mensajes no incluyen la clave del objeto, que
+lleva el nombre del fichero subido, ni el endpoint ni las credenciales.
 """
 
 from pathlib import Path
 
 from docustruct.config import Ajustes, get_settings
+
+
+class OriginalNoEncontrado(Exception):
+    """El original no está en el almacén: fichero local inexistente u objeto S3 que falta."""
+
+
+class AlmacenNoDisponible(Exception):
+    """El almacén no puede servir el original, que puede seguir existiendo."""
 
 
 def _cliente_s3(ajustes: Ajustes):
@@ -19,12 +35,17 @@ def _cliente_s3(ajustes: Ajustes):
         raise ImportError(
             "boto3 no está instalado. Instala el extra: pip install 'docustruct[s3]'"
         ) from excepcion
-    return boto3.client(
-        "s3",
-        endpoint_url=ajustes.s3_endpoint,
-        aws_access_key_id=ajustes.s3_access_key,
-        aws_secret_access_key=ajustes.s3_secret_key,
-    )
+    try:
+        return boto3.client(
+            "s3",
+            endpoint_url=ajustes.s3_endpoint,
+            aws_access_key_id=ajustes.s3_access_key,
+            aws_secret_access_key=ajustes.s3_secret_key,
+        )
+    except ValueError as excepcion:  # botocore: «Invalid endpoint: ...»
+        raise AlmacenNoDisponible(
+            "Almacén de originales no disponible (configuración S3 no válida: DS_S3_ENDPOINT)"
+        ) from excepcion
 
 
 def normalizar_nombre(filename: str) -> str:
@@ -51,7 +72,7 @@ def guardar_original(invoice_id: str, filename: str, datos: bytes) -> str:
     ):
         raise ValueError("Identificador de factura no válido")
     clave = f"{invoice_id}/{normalizar_nombre(filename)}"
-    if ajustes.storage_backend == "minio":
+    if ajustes.storage_backend == "s3":
         cliente = _cliente_s3(ajustes)
         try:  # crea el bucket si no existe (idempotente)
             cliente.head_bucket(Bucket=ajustes.s3_bucket)
@@ -65,11 +86,55 @@ def guardar_original(invoice_id: str, filename: str, datos: bytes) -> str:
     return clave
 
 
-def leer_original(storage_key: str) -> bytes:
-    """Recupera los bytes del documento original a partir de su clave."""
-    ajustes = get_settings()
-    if ajustes.storage_backend == "minio":
-        cliente = _cliente_s3(ajustes)
+def _leer_s3(ajustes: Ajustes, storage_key: str) -> bytes:
+    """Lee el objeto de S3 y traduce los errores de botocore a los del dominio."""
+    cliente = _cliente_s3(ajustes)
+    from botocore.exceptions import BotoCoreError, ClientError  # noqa: PLC0415 - llega con boto3
+
+    try:
         objeto = cliente.get_object(Bucket=ajustes.s3_bucket, Key=storage_key)
         return objeto["Body"].read()
-    return _ruta_local(ajustes.storage_dir, storage_key).read_bytes()
+    except ClientError as excepcion:
+        codigo = excepcion.response.get("Error", {}).get("Code", "?")
+        estado = excepcion.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        detalle = f"S3: {codigo}, HTTP {estado}"
+        # NoSuchBucket también es un 404, pero lo que falta es el bucket (un fallo de
+        # configuración), no el original. Sin permiso s3:ListBucket, AWS responde 403
+        # AccessDenied aunque solo falte el objeto: no se distingue de unas
+        # credenciales sin acceso y cuenta como almacén no disponible.
+        if codigo == "NoSuchKey" or (estado == 404 and codigo != "NoSuchBucket"):
+            raise OriginalNoEncontrado(
+                f"El original no está en el almacén ({detalle})"
+            ) from excepcion
+        raise AlmacenNoDisponible(f"Almacén de originales no disponible ({detalle})") from excepcion
+    except BotoCoreError as excepcion:
+        # Conexión, tiempo de espera o cuerpo cortado: el mensaje de botocore lleva
+        # la URL con el bucket y la clave, así que solo se cita la clase.
+        raise AlmacenNoDisponible(
+            f"Almacén de originales no disponible ({type(excepcion).__name__})"
+        ) from excepcion
+
+
+def leer_original(storage_key: str) -> bytes:
+    """Recupera los bytes del documento original a partir de su clave.
+
+    Lanza ``OriginalNoEncontrado`` si el original no está y ``AlmacenNoDisponible``
+    si el almacén falla por otro motivo. Una clave local que sale de
+    ``DS_STORAGE_DIR`` sigue siendo un ``ValueError``.
+    """
+    ajustes = get_settings()
+    if ajustes.storage_backend == "s3":
+        return _leer_s3(ajustes, storage_key)
+    ruta = _ruta_local(ajustes.storage_dir, storage_key)
+    try:
+        return ruta.read_bytes()
+    except FileNotFoundError as excepcion:
+        raise OriginalNoEncontrado(
+            "El original no está en el almacén (fichero local inexistente)"
+        ) from excepcion
+    except OSError as excepcion:
+        # Permisos, E/S del disco...: el mensaje del sistema lleva la ruta (con la
+        # clave), así que solo se cita la clase.
+        raise AlmacenNoDisponible(
+            f"Almacén de originales no disponible ({type(excepcion).__name__})"
+        ) from excepcion

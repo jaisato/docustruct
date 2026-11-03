@@ -8,7 +8,8 @@ Endpoints:
 * ``GET /invoices``: lista con filtro por estado y paginación.
 * ``GET /invoices/{id}``: estado + última extracción (factura, validación, confianza).
 * ``GET /invoices/{id}/file``: bytes del documento original como adjunto (para
-  la UI de revisión).
+  la UI de revisión); 404 si el original no está en el almacén y 503 si el
+  almacén no responde o rechaza la lectura.
 * ``POST /invoices/{id}/review``: aprobación o corrección humana; guarda el
   diff campo a campo en ``corrections`` (dataset del data flywheel).
 * ``GET /exports/accounting``: libro registro contable de las facturas
@@ -552,10 +553,18 @@ def create_app() -> FastAPI:
             raise HTTPException(404, "Original no disponible")
         try:
             datos = storage.leer_original(factura_db.storage_key)
-        except (FileNotFoundError, ValueError) as exc:
-            # Original borrado del disco o clave que sale del directorio: 404, no 500.
-            logger.warning("Original de %s no disponible: %s", invoice_id, exc)
-            raise HTTPException(404, "Original no disponible") from exc
+        except (storage.OriginalNoEncontrado, ValueError) as exc:
+            # Fichero borrado del disco, objeto que falta en S3 o clave local que sale
+            # del directorio: 404, no 500. El log identifica la factura, no la clave
+            # (lleva el nombre del fichero subido).
+            logger.warning("No se puede servir el original de la factura %s: %s", invoice_id, exc)
+            raise HTTPException(404, "El original de la factura no está en el almacén") from exc
+        except storage.AlmacenNoDisponible as exc:
+            # Credenciales, bucket inexistente, conexión o E/S: el original puede
+            # existir, así que no es un 404; ni es un fallo de la API, sino de un
+            # servicio del que depende: 503, con el mismo JSON que el resto de errores.
+            logger.error("No se puede servir el original de la factura %s: %s", invoice_id, exc)
+            raise HTTPException(503, "Almacén de originales no disponible") from exc
         # Siempre como adjunto y sin sniffing, para que el navegador no lo
         # interprete en el origen de la API. Las filas antiguas guardaban el MIME
         # declarado por el cliente: solo se sirven tal cual los tipos admitidos.

@@ -61,9 +61,11 @@ def test_crea_el_bucket_guarda_y_lee(ajustes_s3):
 def test_clave_inexistente_da_nosuchkey(ajustes_s3):
     excepciones = pytest.importorskip("botocore.exceptions")
     storage.guardar_original("factura-1", "f.pdf", b"%PDF-1")
-    with pytest.raises(excepciones.ClientError) as error:
+    with pytest.raises(storage.OriginalNoEncontrado) as error:
         storage.leer_original("factura-1/no-existe.pdf")
-    assert error.value.response["Error"]["Code"] == "NoSuchKey"
+    causa = error.value.__cause__
+    assert isinstance(causa, excepciones.ClientError)
+    assert causa.response["Error"]["Code"] == "NoSuchKey"
 
 
 def test_api_guarda_procesa_y_sirve_el_original(
@@ -96,3 +98,55 @@ def test_api_guarda_procesa_y_sirve_el_original(
     assert original.status_code == 200
     assert original.content == pdf
     assert not (tmp_path / "originales").exists()  # nada en el filesystem local
+
+
+@pytest.fixture
+def cliente_sin_cola(ajustes_s3, monkeypatch, token_api):
+    """TestClient contra el almacén real; las subidas no encolan el procesado."""
+    monkeypatch.setattr(
+        "docustruct.intake.queue.encolar_procesamiento", lambda invoice_id: "sin-cola"
+    )
+    with TestClient(create_app(), headers={"Authorization": f"Bearer {token_api}"}) as cliente:
+        yield cliente
+
+
+def _subir_pdf(cliente) -> str:
+    respuesta = cliente.post(
+        "/invoices", files={"file": ("factura.pdf", b"%PDF-1.7 original", "application/pdf")}
+    )
+    assert respuesta.status_code == 201, respuesta.text
+    invoice_id = respuesta.json()["id"]
+    assert cliente.get(f"/invoices/{invoice_id}/file").status_code == 200
+    return invoice_id
+
+
+def test_api_original_borrado_del_almacen_da_404(ajustes_s3, cliente_sin_cola):
+    invoice_id = _subir_pdf(cliente_sin_cola)
+    storage._cliente_s3(ajustes_s3).delete_object(
+        Bucket=ajustes_s3.s3_bucket, Key=f"{invoice_id}/factura.pdf"
+    )
+    respuesta = cliente_sin_cola.get(f"/invoices/{invoice_id}/file")
+    assert respuesta.status_code == 404
+    assert respuesta.json() == {"detail": "El original de la factura no está en el almacén"}
+
+
+# Ni un bucket que no existe (NoSuchBucket, también un 404) ni unas credenciales
+# malas son un original que falta: el almacén no está disponible.
+@pytest.mark.parametrize(
+    ("variable", "valor"),
+    [
+        ("DS_S3_BUCKET", f"docustruct-test-sin-crear-{uuid.uuid4().hex[:12]}"),
+        ("DS_S3_SECRET_KEY", "clave-secreta-incorrecta"),
+        ("DS_S3_ACCESS_KEY", "usuario-inexistente"),
+    ],
+    ids=["bucket-inexistente", "clave-secreta-incorrecta", "usuario-inexistente"],
+)
+def test_api_almacen_mal_configurado_da_503_y_no_404(
+    cliente_sin_cola, monkeypatch, variable, valor
+):
+    invoice_id = _subir_pdf(cliente_sin_cola)
+    monkeypatch.setenv(variable, valor)
+    get_settings.cache_clear()
+    respuesta = cliente_sin_cola.get(f"/invoices/{invoice_id}/file")
+    assert respuesta.status_code == 503
+    assert respuesta.json() == {"detail": "Almacén de originales no disponible"}

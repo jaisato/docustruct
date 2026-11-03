@@ -454,3 +454,9 @@ recibido lo supera. Después, `subir_factura` comprueba el tamaño exacto del
 fichero y responde 413 si pasa de `DS_MAX_UPLOAD_MB`.
 `GET /invoices/{id}/file` sirve el original siempre como adjunto
 (`Content-Disposition: attachment`) y con `X-Content-Type-Options: nosniff`.
+Si el original no está en el almacén (fichero borrado del disco u objeto que
+falta en S3: `NoSuchKey` o 404), responde 404. Si lo que falla es el almacén
+(credenciales, bucket inexistente, conexión, permisos o E/S del disco), responde
+503 `Almacén de originales no disponible`: el original puede seguir existiendo.
+En los dos casos el log identifica la factura por su id, sin la clave del objeto
+(lleva el nombre del fichero), el endpoint ni las credenciales.

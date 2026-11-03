@@ -87,7 +87,7 @@ jobs:
       compose-path: /opt/docustruct
       # Solo la aplicación: el pull, el up y el rollback tocan estos servicios
       # (up arranca igualmente sus dependencias si están paradas). Redis,
-      # PostgreSQL y MinIO no cambian de imagen con cada versión.
+      # PostgreSQL y RustFS no cambian de imagen con cada versión.
       services: api worker review-ui
       # La API escucha en 127.0.0.1:8040 del VPS (API_BIND_ADDRESS); el curl se
       # hace desde el propio VPS, no hace falta URL pública. Solo comprueba la

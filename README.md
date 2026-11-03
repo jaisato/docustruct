@@ -19,7 +19,7 @@ alimentar el **data flywheel** (dataset → LoRA del VLM → mejora medida).
 
 ```mermaid
 flowchart LR
-  IN[POST /invoices<br/>PDF o imagen] --> ST[(Original<br/>FS local o MinIO)]
+  IN[POST /invoices<br/>PDF o imagen] --> ST[(Original<br/>FS local o S3 · RustFS)]
   IN --> Q[(Cola RQ / Redis)]
   Q --> PRE[Preproceso<br/>pypdfium2 · lado mayor 1280px]
   PRE --> VLM[VLM local Qwen2.5-VL-3B<br/>API OpenAI-compatible<br/>JSON Schema + reintentos con feedback]
@@ -45,7 +45,7 @@ flowchart LR
 | HITL | Cola `needs_review` + UI Gradio + diffs en tabla `corrections` | Solo se revisa lo dudoso; la revisión produce dataset. [ADR-0003](docs/adr/0003-data-flywheel.md) |
 | Validación | Algoritmos **reales** de DNI/NIE/CIF (módulo 23, suma pares/impares) y cuadre contable `Decimal` | Un checksum no alucina: es la red de seguridad bajo el modelo |
 | Datos | Generador **sintético** de facturas españolas (Faker es_ES + NIF/CIF válidos por construcción, IVAs mixtos, cuadre exacto) | Arranque en frío sin datos reales y golden set versionado |
-| Infra | FastAPI + RQ/Redis + SQLAlchemy (SQLite→PostgreSQL) + MinIO opcional, todo Compose | El mismo código en portátil y VPS |
+| Infra | FastAPI + RQ/Redis + SQLAlchemy (SQLite→PostgreSQL) + almacén S3 opcional (RustFS), todo Compose | El mismo código en portátil y VPS. RustFS en lugar de MinIO: [ADR-0004](docs/adr/0004-rustfs-en-lugar-de-minio.md) |
 
 Rutas del backend VLM documentadas:
 
@@ -80,7 +80,7 @@ cp .env.example .env            # claves de desarrollo: cámbialas fuera de tu m
 ollama pull qwen2.5vl:3b        # una vez
 
 # 3) Opción A — todo en Docker (api 8040, worker, redis 6380, postgres 5435,
-#    minio 9002/9003, review-ui 7861, solo en 127.0.0.1; Ollama del host vía
+#    rustfs 9002/9003, review-ui 7861, solo en 127.0.0.1; Ollama del host vía
 #    host-gateway)
 make up
 # con Ollama en contenedor GPU:  make up-gpu  y  DS_VLM_BASE_URL=http://ollama:11434/v1
@@ -102,6 +102,16 @@ curl -s localhost:8040/health
 ```bash
 make test    # pytest: NIF/CIF exhaustivo, cuadres, generador, F1, parser, confianza, API
 make lint    # ruff
+```
+
+El backend S3 tiene además una prueba de integración contra un almacén real,
+que se salta salvo que `DS_TEST_S3_ENDPOINT` apunte a uno; toma las
+credenciales del `.env`, como la aplicación:
+
+```bash
+pip install -e ".[dev,s3]"
+docker compose up -d --wait rustfs
+DS_TEST_S3_ENDPOINT=http://localhost:9002 pytest tests/test_storage_s3.py
 ```
 
 **Flujo manual completo** (generar sintéticas → extraer → revisar):
@@ -157,7 +167,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |
 | `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
-| `DS_STORAGE_BACKEND` | `local` | `local` o `minio` (extra `[s3]`) |
+| `DS_STORAGE_BACKEND` | `local` | `local` o `minio`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`; el valor conserva el nombre histórico) |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
@@ -171,12 +181,27 @@ desarrollo; en cualquier otro entorno usa claves propias solo alfanuméricas
 | `DS_API_TOKEN` | Token de la API; compose también se lo pasa a la UI de revisión |
 | `REDIS_PASSWORD` | `requirepass` de Redis (API, worker y healthcheck) |
 | `POSTGRES_PASSWORD` | Contraseña del usuario `docustruct` de PostgreSQL |
-| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Credenciales de MinIO (también las usa la API) |
+| `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` | Credenciales de RustFS (también las usa la API). Si faltan, compose lee `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`: un `.env` anterior sigue valiendo |
 | `API_BIND_ADDRESS` / `REVIEW_UI_BIND_ADDRESS` | Interfaz del host para la API (8040) y la UI (7861); por defecto `127.0.0.1` |
 | `IMAGE_TAG` | Etiqueta de `ghcr.io/jaisato/docustruct` para `api`, `worker` y `review-ui`; por defecto `latest`. En el VPS la exporta cada despliegue: no la fijes en su `.env` (ver [Despliegue a producción](#despliegue-a-producción)) |
 
-Redis, PostgreSQL, MinIO y Ollama solo se publican en `127.0.0.1`. La UI de
+Redis, PostgreSQL, RustFS y Ollama solo se publican en `127.0.0.1`. La UI de
 revisión no tiene login propio: no la expongas sin un proxy con autenticación.
+
+**Almacén de originales (RustFS).** En compose los originales van a RustFS
+(`rustfs/rustfs:1.0.4`), compatible con S3, que sustituye a MinIO porque este
+ya no se puede descargar ([ADR-0004](docs/adr/0004-rustfs-en-lugar-de-minio.md)).
+La API S3 queda en `127.0.0.1:9002` y la consola web en
+<http://127.0.0.1:9003/rustfs/console/>, con las credenciales del `.env`; el
+bucket (`DS_S3_BUCKET`) lo crea la aplicación con la primera subida. RustFS no
+lee el formato en disco de MinIO: guarda en el volumen `rustfsdata`, y lo que
+hubiera en el antiguo `docustruct_miniodata` no aparece. Si tenías el stack
+levantado con MinIO, su contenedor queda huérfano y retiene los puertos
+9002/9003: `docker compose up -d --remove-orphans` lo quita (su volumen no) y
+arranca RustFS. Si necesitas algún original de MinIO, descárgalo con un cliente
+S3 antes de quitar ese contenedor y súbelo después a RustFS; si eran datos de
+desarrollo, borra el volumen antiguo a mano cuando quieras:
+`docker volume rm docustruct_miniodata`.
 
 **Autenticación de la API.** Todos los endpoints salvo `/health` exigen
 `Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
@@ -268,7 +293,7 @@ workflow reutilizable
 que entra por SSH (ssh nativo, huella del servidor verificada), hace
 `docker compose pull && up -d` de `api`, `worker` y `review-ui` en
 `/opt/docustruct` (compose arranca además las dependencias que estén paradas,
-pero Redis, PostgreSQL y MinIO no cambian de imagen), consulta
+pero Redis, PostgreSQL y RustFS no cambian de imagen), consulta
 `http://localhost:8040/health` desde el propio VPS con reintentos y, si no
 responde, vuelve a la imagen anterior y falla el job. Esa comprobación solo
 mira la API: si el worker o la UI no arrancan, el despliegue se da por bueno,
@@ -381,7 +406,7 @@ Todos marcados en el código con `TODO(jairo)`:
 
 ```text
 docustruct/
-├── compose.yaml                  # api 8040 · worker · redis 6380 · postgres 5435 · minio 9002/9003 · review-ui 7861 · [gpu] ollama
+├── compose.yaml                  # api 8040 · worker · redis 6380 · postgres 5435 · rustfs 9002/9003 · review-ui 7861 · [gpu] ollama
 ├── Dockerfile                    # multi-stage, usuario no root
 ├── Makefile                      # up/down/test/lint/synth/eval/demo/schema
 ├── schemas/factura.schema.json   # JSON Schema versionado (generado)
@@ -401,7 +426,7 @@ docustruct/
 ├── scripts/extraer_golden.py     # golden -> predicciones con el VLM real
 ├── space/                        # demo Gradio para HF Spaces
 ├── tests/                        # 40+ tests sin red/GPU
-├── docs/adr/                     # 0001 VLM vs OCR · 0002 confianza · 0003 flywheel
+├── docs/adr/                     # 0001 VLM vs OCR · 0002 confianza · 0003 flywheel · 0004 RustFS
 └── .github/workflows/            # ci · eval · docker (GHCR + deploy VPS) · deploy-hf
 ```
 

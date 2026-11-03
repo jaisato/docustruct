@@ -61,12 +61,23 @@ jobs:
         env:
           REDIS_PASSWORD: ci-redis-de-validacion
           POSTGRES_PASSWORD: ci-postgres-de-validacion
-          MINIO_ROOT_USER: ci-minio
-          MINIO_ROOT_PASSWORD: ci-minio-de-validacion
+          RUSTFS_ACCESS_KEY: ci-rustfs
+          RUSTFS_SECRET_KEY: ci-rustfs-de-validacion
           DS_API_TOKEN: ci-token-de-validacion
         run: |
           docker compose config -q
           docker compose --profile gpu config -q
+          # Un .env anterior con las credenciales de MinIO sigue valiendo...
+          env -u RUSTFS_ACCESS_KEY -u RUSTFS_SECRET_KEY \
+            MINIO_ROOT_USER=ci-minio MINIO_ROOT_PASSWORD=ci-minio-de-validacion \
+            docker compose config -q
+          # ...pero si falta cualquiera de las dos credenciales, compose no arranca.
+          for var in RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY; do
+            if env -u "$var" docker compose config -q 2>/dev/null; then
+              echo "::error::compose arranca sin $var"
+              exit 1
+            fi
+          done
           # api, worker y review-ui han de resolver a la imagen de GHCR con IMAGE_TAG,
           # que es lo que exporta el despliegue (deploy-vps) en el VPS.
           test "$(IMAGE_TAG=1.2.3 docker compose config --images | grep -c '^ghcr.io/jaisato/docustruct:1.2.3$')" = 3

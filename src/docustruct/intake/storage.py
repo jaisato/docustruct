@@ -1,8 +1,9 @@
-"""Almacenamiento del documento original: filesystem local o MinIO/S3 por flag.
+"""Almacenamiento del documento original: filesystem local o S3 compatible por flag.
 
 ``DS_STORAGE_BACKEND=local`` (por defecto) guarda en ``DS_STORAGE_DIR``;
 ``DS_STORAGE_BACKEND=minio`` usa boto3 (extra ``[s3]``, import perezoso)
-contra el endpoint S3 configurado.
+contra el endpoint S3 configurado: cualquier almacén compatible con S3 (RustFS
+en el compose). ``minio`` es solo el nombre histórico del backend.
 """
 
 from pathlib import Path
@@ -11,7 +12,7 @@ from docustruct.config import Ajustes, get_settings
 
 
 def _cliente_s3(ajustes: Ajustes):
-    """Cliente boto3 para MinIO/S3 (import perezoso)."""
+    """Cliente boto3 para el almacén compatible con S3 (import perezoso)."""
     try:
         import boto3  # noqa: PLC0415 - import perezoso intencionado
     except ImportError as excepcion:  # pragma: no cover - depende del extra [s3]

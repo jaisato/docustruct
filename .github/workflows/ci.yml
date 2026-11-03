@@ -55,18 +55,34 @@ jobs:
       - name: Dockerfile (hadolint)
         run: docker run --rm -i hadolint/hadolint:v2.15.1 < Dockerfile
 
-      # compose.yaml no arranca sin estas variables (${VAR:?}); aquí solo se
-      # validan sintaxis e interpolación, con y sin el perfil gpu.
+      # compose.yaml no arranca sin estas variables (${VAR:?}, o RustFS sin sus
+      # credenciales); aquí se validan la sintaxis y la interpolación, con y sin
+      # el perfil gpu.
       - name: Validar compose (variables de ejemplo)
         env:
           REDIS_PASSWORD: ci-redis-de-validacion
           POSTGRES_PASSWORD: ci-postgres-de-validacion
-          MINIO_ROOT_USER: ci-minio
-          MINIO_ROOT_PASSWORD: ci-minio-de-validacion
+          RUSTFS_ACCESS_KEY: ci-rustfs
+          RUSTFS_SECRET_KEY: ci-rustfs-de-validacion
           DS_API_TOKEN: ci-token-de-validacion
         run: |
           docker compose config -q
           docker compose --profile gpu config -q
+          # RustFS y la API reciben RUSTFS_*, o MINIO_* si faltan (un .env anterior
+          # sigue valiendo). Sin ninguna llegan vacías, no ausentes: con una clave
+          # vacía RustFS se niega a arrancar, y sin la variable usaría la suya por
+          # defecto.
+          claves() {
+            env "$@" docker compose config --format json | jq -r '
+              [.services.rustfs.environment | .RUSTFS_ACCESS_KEY, .RUSTFS_SECRET_KEY]
+              + [.services.api.environment | .DS_S3_ACCESS_KEY, .DS_S3_SECRET_KEY]
+              | map(tojson) | join(",")'
+          }
+          test "$(claves)" = '"ci-rustfs","ci-rustfs-de-validacion","ci-rustfs","ci-rustfs-de-validacion"'
+          test "$(claves -u RUSTFS_ACCESS_KEY -u RUSTFS_SECRET_KEY \
+            MINIO_ROOT_USER=ci-minio MINIO_ROOT_PASSWORD=ci-minio-de-validacion)" = \
+            '"ci-minio","ci-minio-de-validacion","ci-minio","ci-minio-de-validacion"'
+          test "$(claves -u RUSTFS_ACCESS_KEY -u RUSTFS_SECRET_KEY)" = '"","","",""'
           # api, worker y review-ui han de resolver a la imagen de GHCR con IMAGE_TAG,
           # que es lo que exporta el despliegue (deploy-vps) en el VPS.
           test "$(IMAGE_TAG=1.2.3 docker compose config --images | grep -c '^ghcr.io/jaisato/docustruct:1.2.3$')" = 3

@@ -35,6 +35,8 @@ class Ajustes(BaseSettings):
     queue_inline: bool = False
 
     # --- Almacenamiento de originales -----------------------------------
+    #: ``minio`` es el nombre histórico del backend S3: sirve para cualquier
+    #: almacén compatible con S3 (RustFS en el compose).
     storage_backend: Literal["local", "minio"] = "local"
     storage_dir: Path = Path("./data/originales")
     s3_endpoint: str = "http://localhost:9002"

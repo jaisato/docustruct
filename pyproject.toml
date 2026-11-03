@@ -37,8 +37,9 @@ dev = ["pytest>=9.0.3", "respx>=0.21", "ruff>=0.4.8"]
 ocr = ["pytesseract>=0.3.10"]
 # UI de revisión humana (Gradio).
 ui = ["gradio>=6.16"]
-# Almacenamiento de originales en MinIO/S3 (por defecto: filesystem local).
-s3 = ["boto3>=1.34", "minio>=7.2"]
+# Almacenamiento de originales en un almacén compatible con S3 (RustFS en el
+# compose); por defecto, filesystem local. La aplicación solo usa boto3.
+s3 = ["boto3>=1.34"]
 # Driver de PostgreSQL para el despliegue con compose (en local basta SQLite).
 postgres = ["psycopg[binary]>=3.1"]
 

@@ -3,7 +3,7 @@
 .RECIPEPREFIX := >
 .PHONY: up down logs test lint fmt synth golden eval eval-selfcheck extract-golden demo schema
 
-## Levanta todo el stack (api 8040, worker, redis 6380, postgres 5435, minio 9002/9003, review-ui 7861)
+## Levanta todo el stack (api 8040, worker, redis 6380, postgres 5435, rustfs 9002/9003, review-ui 7861)
 up:
 > docker compose up -d --build
 

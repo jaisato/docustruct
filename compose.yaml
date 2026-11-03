@@ -1,9 +1,10 @@
 # DocuStruct — stack completo (local y VPS).
-# Puertos host: api 8040 · review-ui 7861 · redis 6380 · postgres 5435 · minio 9002/9003
+# Puertos host: api 8040 · review-ui 7861 · redis 6380 · postgres 5435 · rustfs 9002/9003
 # Solo en 127.0.0.1: api y review-ui por defecto (API_BIND_ADDRESS /
-# REVIEW_UI_BIND_ADDRESS para cambiarlo); redis, postgres, minio y ollama siempre.
+# REVIEW_UI_BIND_ADDRESS para cambiarlo); redis, postgres, rustfs y ollama siempre.
 # Credenciales obligatorias en .env (ver .env.example): REDIS_PASSWORD,
-# POSTGRES_PASSWORD, MINIO_ROOT_USER, MINIO_ROOT_PASSWORD y DS_API_TOKEN.
+# POSTGRES_PASSWORD, RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY y DS_API_TOKEN (un
+# .env anterior con MINIO_ROOT_USER y MINIO_ROOT_PASSWORD sigue valiendo).
 # Imagen: api, worker y review-ui comparten ghcr.io/jaisato/docustruct:${IMAGE_TAG}
 # (latest si no se define). En local, `docker compose build` (o `make up`, que
 # hace `up --build`) la construye con ese nombre a partir del Dockerfile; en el
@@ -23,15 +24,25 @@ x-imagen: &imagen ghcr.io/jaisato/docustruct:${IMAGE_TAG:-latest}
 
 x-redis-url: &redis-url redis://:${REDIS_PASSWORD:?ver .env.example}@redis:6379/0
 
+# Credenciales de RustFS, que también usa la API: RUSTFS_*, o las de MinIO si
+# faltan, para que un .env anterior siga valiendo. Sin ninguna llegan vacías y
+# RustFS se niega a arrancar (nunca usa su clave por defecto), y con él la API
+# y el worker. El valor de reserva no lleva `:?` porque Compose 2.38 (el de
+# los runners de GitHub) lo evalúa aunque no se use y exigiría siempre MINIO_*.
+x-s3-access-key: &s3-access-key ${RUSTFS_ACCESS_KEY:-${MINIO_ROOT_USER:-}}
+x-s3-secret-key: &s3-secret-key ${RUSTFS_SECRET_KEY:-${MINIO_ROOT_PASSWORD:-}}
+
 x-env-comun: &env-comun
   DS_DATABASE_URL: postgresql+psycopg://docustruct:${POSTGRES_PASSWORD:?ver .env.example}@postgres:5432/docustruct
   DS_REDIS_URL: *redis-url
   DS_QUEUE_INLINE: "false"
+  # "minio" es el nombre histórico del backend S3: sirve para cualquier almacén
+  # compatible con S3, aquí el servicio rustfs.
   DS_STORAGE_BACKEND: minio
-  DS_S3_ENDPOINT: http://minio:9000
+  DS_S3_ENDPOINT: http://rustfs:9000
   DS_S3_BUCKET: docustruct
-  DS_S3_ACCESS_KEY: ${MINIO_ROOT_USER:?ver .env.example}
-  DS_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?ver .env.example}
+  DS_S3_ACCESS_KEY: *s3-access-key
+  DS_S3_SECRET_KEY: *s3-secret-key
   # Con el perfil gpu: http://ollama:11434/v1
   DS_VLM_BASE_URL: ${DS_VLM_BASE_URL:-http://host.docker.internal:11434/v1}
   DS_VLM_MODEL: ${DS_VLM_MODEL:-qwen2.5vl:3b}
@@ -61,8 +72,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_started
+      rustfs:
+        condition: service_healthy
 
   worker:
     image: *imagen
@@ -84,8 +95,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_started
+      rustfs:
+        condition: service_healthy
 
   review-ui:
     image: *imagen
@@ -138,18 +149,26 @@ services:
       timeout: 3s
       retries: 10
 
-  minio:
-    image: minio/minio:latest
+  # Almacén S3 de los originales. RustFS sustituye a MinIO, que ya no se puede
+  # descargar (docs/adr/0004). Consola web en http://127.0.0.1:9003/rustfs/console/
+  # con las mismas credenciales. No lee el formato en disco de MinIO: guarda en
+  # el volumen rustfsdata, y el miniodata antiguo, si lo tienes, ya no se usa.
+  rustfs:
+    image: rustfs/rustfs:1.0.4
     restart: unless-stopped
-    command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?ver .env.example}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?ver .env.example}
+      RUSTFS_ACCESS_KEY: *s3-access-key
+      RUSTFS_SECRET_KEY: *s3-secret-key
     ports:
-      - "127.0.0.1:9002:9000"
-      - "127.0.0.1:9003:9001"
+      - "127.0.0.1:9002:9000" # API S3
+      - "127.0.0.1:9003:9001" # consola web
     volumes:
-      - miniodata:/data
+      - rustfsdata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   ollama:
     profiles: ["gpu"]
@@ -169,5 +188,5 @@ services:
 
 volumes:
   pgdata:
-  miniodata:
+  rustfsdata:
   ollama:

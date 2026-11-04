@@ -11,6 +11,8 @@ propio y lo borra al terminar::
 
 import copy
 import os
+import socket
+import time
 import uuid
 
 import pytest
@@ -150,3 +152,31 @@ def test_api_almacen_mal_configurado_da_503_y_no_404(
     respuesta = cliente_sin_cola.get(f"/invoices/{invoice_id}/file")
     assert respuesta.status_code == 503
     assert respuesta.json() == {"detail": "Almacén de originales no disponible"}
+
+
+def test_api_subida_con_el_almacen_inalcanzable_da_503_y_no_deja_factura(
+    ajustes_s3, cliente_sin_cola, monkeypatch
+):
+    """Tras una subida que llegó al almacén, el endpoint pasa a un puerto cerrado."""
+    primera = _subir_pdf(cliente_sin_cola)
+    with socket.socket() as sonda:  # puerto de loopback en el que no escucha nadie
+        sonda.bind(("127.0.0.1", 0))
+        puerto = sonda.getsockname()[1]
+    monkeypatch.setenv("DS_S3_ENDPOINT", f"http://127.0.0.1:{puerto}")
+    get_settings.cache_clear()
+    inicio = time.monotonic()
+    respuesta = cliente_sin_cola.post(
+        "/invoices", files={"file": ("factura.pdf", b"%PDF-1.7 segunda", "application/pdf")}
+    )
+    transcurrido = time.monotonic() - inicio
+    assert respuesta.status_code == 503, respuesta.text
+    assert respuesta.json() == {"detail": "Almacén de originales no disponible"}
+    assert transcurrido < 10  # tres intentos rechazados al instante y sus esperas
+    listado = cliente_sin_cola.get("/invoices").json()
+    assert [factura["id"] for factura in listado["items"]] == [primera]
+    # De vuelta al almacén real: el original de la primera sigue ahí y es el único objeto.
+    monkeypatch.setenv("DS_S3_ENDPOINT", ENDPOINT)
+    get_settings.cache_clear()
+    assert cliente_sin_cola.get(f"/invoices/{primera}/file").status_code == 200
+    objetos = storage._cliente_s3(ajustes_s3).list_objects_v2(Bucket=ajustes_s3.s3_bucket)
+    assert [objeto["Key"] for objeto in objetos.get("Contents", [])] == [f"{primera}/factura.pdf"]

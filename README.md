@@ -467,3 +467,10 @@ total (modo `standard` de botocore, con espera exponencial aleatoria entre
 intentos), así que el 503 llega en segundos: con los valores por defecto, en
 menos de 12 s si el endpoint no responde y en menos de 3 s si rechaza la
 conexión, frente a los minutos de los valores por defecto de boto3.
+`POST /invoices` guarda primero el original y solo después la fila de la
+factura, en una sola confirmación: si el almacén falla responde 503 con el
+mismo detalle y no queda factura, ni objeto, ni trabajo encolado (antes
+respondía 500 y dejaba una factura en `received` sin `storage_key`), así que
+toda factura guardada tiene `storage_key`. Si lo que falla es la base de datos
+después de subir el original, la API lo borra del almacén antes de responder
+500.

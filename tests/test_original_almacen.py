@@ -57,17 +57,32 @@ class ClienteS3Falso:
         self.objetos: dict[tuple[str, str], bytes] = {}
         #: Excepción que lanza ``get_object`` en lugar de leer.
         self.fallo: Exception | None = None
+        #: Excepciones que lanzan ``head_bucket``, ``create_bucket``, ``put_object`` y
+        #: ``delete_object`` en lugar de operar (subidas y limpieza a medias).
+        self.fallo_head: Exception | None = None
+        self.fallo_creacion: Exception | None = None
+        self.fallo_put: Exception | None = None
+        self.fallo_borrado: Exception | None = None
+        #: Veces que se ha intentado crear el bucket.
+        self.creaciones = 0
 
     def head_bucket(self, Bucket: str) -> dict:
+        if self.fallo_head is not None:
+            raise self.fallo_head
         if Bucket not in self.buckets:
             raise error_s3("404", 404, "HeadBucket")
         return {}
 
     def create_bucket(self, Bucket: str) -> dict:
+        self.creaciones += 1
+        if self.fallo_creacion is not None:
+            raise self.fallo_creacion
         self.buckets.add(Bucket)
         return {}
 
     def put_object(self, Bucket: str, Key: str, Body: bytes) -> dict:
+        if self.fallo_put is not None:
+            raise self.fallo_put
         self.objetos[(Bucket, Key)] = Body
         return {}
 
@@ -79,6 +94,12 @@ class ClienteS3Falso:
         if (Bucket, Key) not in self.objetos:
             raise error_s3("NoSuchKey", 404)
         return {"Body": io.BytesIO(self.objetos[(Bucket, Key)])}
+
+    def delete_object(self, Bucket: str, Key: str) -> dict:
+        if self.fallo_borrado is not None:
+            raise self.fallo_borrado
+        self.objetos.pop((Bucket, Key), None)  # 204 también si la clave no existe
+        return {}
 
 
 class AlmacenLocal:

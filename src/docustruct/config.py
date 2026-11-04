@@ -53,8 +53,11 @@ class Ajustes(BaseSettings):
     #: Credenciales del almacén S3, sin valor por defecto: con ``storage_backend``
     #: ``s3`` son obligatorias (``_s3_exige_credenciales``). En compose llegan de
     #: ``RUSTFS_ACCESS_KEY`` y ``RUSTFS_SECRET_KEY`` (o ``MINIO_ROOT_*``) del ``.env``.
+    #: La clave secreta es un ``SecretStr``, como ``api_token``: ``repr``, ``str``,
+    #: ``model_dump`` y los logs la muestran como ``**********``; el valor solo sale
+    #: con ``get_secret_value()`` (el cliente S3 es el único que lo necesita).
     s3_access_key: str = ""
-    s3_secret_key: str = ""
+    s3_secret_key: SecretStr = SecretStr("")
     #: Tiempos de espera del cliente S3, en segundos, e intentos en total (el
     #: primero incluido) antes de dar el almacén por caído: acotan cuánto tarda el
     #: 503. Con los valores por defecto, un endpoint que no responde falla en
@@ -124,7 +127,7 @@ class Ajustes(BaseSettings):
             variable
             for variable, valor in (
                 ("DS_S3_ACCESS_KEY", self.s3_access_key),
-                ("DS_S3_SECRET_KEY", self.s3_secret_key),
+                ("DS_S3_SECRET_KEY", self.s3_secret_key.get_secret_value()),
             )
             if not valor.strip()
         ]

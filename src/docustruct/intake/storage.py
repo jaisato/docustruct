@@ -66,7 +66,7 @@ def _cliente_s3(ajustes: Ajustes):
             "s3",
             endpoint_url=ajustes.s3_endpoint,
             aws_access_key_id=ajustes.s3_access_key,
-            aws_secret_access_key=ajustes.s3_secret_key,
+            aws_secret_access_key=ajustes.s3_secret_key.get_secret_value(),
             config=configuracion,
         )
     except ValueError as excepcion:  # botocore: «Invalid endpoint: ...»

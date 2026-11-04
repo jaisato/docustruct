@@ -6,7 +6,12 @@ Endpoints:
   El tipo se detecta por el contenido (PDF, PNG, JPEG, WebP o TIFF) y el
   tamaño está limitado por ``DS_MAX_UPLOAD_MB``. El original se guarda antes
   que la fila de la factura: si el almacén no está disponible responde 503 y no
-  queda factura ni trabajo encolado.
+  queda factura ni trabajo encolado. Si la que no está disponible es la cola de
+  trabajos (Redis), también responde 503: si el fallo es anterior al envío del
+  trabajo deshace la subida (fila y original), porque nadie procesaría una
+  factura guardada sin trabajo; si el trabajo se envió y Redis no lo confirmó,
+  conserva fila y original y deja la factura en ``failed`` con el motivo, salvo
+  que un worker ya la haya tomado.
 * ``GET /invoices``: lista con filtro por estado y paginación.
 * ``GET /invoices/{id}``: estado + última extracción (factura, validación, confianza).
 * ``GET /invoices/{id}/file``: bytes del documento original como adjunto (para
@@ -23,6 +28,15 @@ Todos los endpoints salvo ``/health`` exigen ``Authorization: Bearer
 ``Content-Length`` antes de leer el cuerpo de la petición y corta con 413 en
 cuanto lo recibido supera el límite de la ruta (cuerpos ``chunked`` incluidos);
 ``exigir_token`` queda como dependencia de defensa en profundidad.
+
+``subir_factura`` es el único manejador ``async`` (lee el fichero con
+``await``); el almacén de originales (boto3 o ficheros) y el encolado (redis-py,
+o el trabajo entero con ``DS_QUEUE_INLINE``) son síncronos y van al pool de hilos
+de Starlette, el mismo en el que corren los manejadores ``def``: una subida que
+espere a un almacén lento (hasta los tiempos de ``DS_S3_*``) no detiene el bucle
+de eventos ni las demás peticiones. Con la cola inline, dos subidas pueden así
+procesarse a la vez en hilos distintos: PDFium, que no admite llamadas
+simultáneas desde varios hilos, va bajo un candado en ``preprocess.pdf``.
 """
 
 import csv
@@ -40,8 +54,9 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
@@ -336,20 +351,20 @@ def _ultima_extraccion(factura_db: models.Invoice) -> models.Extraction | None:
     return factura_db.extractions[-1] if factura_db.extractions else None
 
 
-def _descartar_original(factura_db: models.Invoice) -> None:
-    """Borra el original de una factura cuya fila no se ha guardado (mejor esfuerzo).
+def _descartar_original(invoice_id: str, storage_key: str | None) -> None:
+    """Borra el original de una factura que se ha quedado sin fila (mejor esfuerzo).
 
     Un fallo al borrar solo se registra: el que se responde es el de la base de
-    datos, y el objeto huérfano se localiza por el id de la factura, que es el
-    prefijo de su clave.
+    datos o el de la cola, y el objeto huérfano se localiza por el id de la
+    factura, que es el prefijo de su clave.
     """
-    if not factura_db.storage_key:
+    if not storage_key:
         return
     try:
-        storage.borrar_original(factura_db.storage_key)
+        storage.borrar_original(storage_key)
     except Exception as exc:  # noqa: BLE001 - no debe tapar el fallo original
         logger.warning(
-            "No se ha podido borrar el original huérfano de la factura %s: %s", factura_db.id, exc
+            "No se ha podido borrar el original huérfano de la factura %s: %s", invoice_id, exc
         )
 
 
@@ -523,10 +538,14 @@ def create_app() -> FastAPI:
         # fila ni se encola nada. El id se asigna aquí porque la clave del objeto lo
         # lleva. La subida no va dentro de una transacción abierta: con SQLite
         # bloquearía al resto de escritores mientras dura (hasta los tiempos de
-        # espera del almacén).
+        # espera del almacén). Y va al pool de hilos: boto3 y la E/S de ficheros son
+        # síncronos y, en el bucle de eventos, esa misma espera detendría todas las
+        # demás peticiones. run_in_threadpool relanza la excepción tal cual.
         factura_db = models.Invoice(id=models.nuevo_id(), filename=nombre, content_type=tipo)
         try:
-            factura_db.storage_key = storage.guardar_original(factura_db.id, nombre, datos)
+            factura_db.storage_key = await run_in_threadpool(
+                storage.guardar_original, factura_db.id, nombre, datos
+            )
         except storage.AlmacenNoDisponible as exc:
             # Mismo criterio y mismo detalle que en GET /invoices/{id}/file: falla un
             # servicio del que depende la API, no la petición. El log identifica la
@@ -539,10 +558,57 @@ def create_app() -> FastAPI:
         except Exception:
             # Sin fila, el original sería un huérfano en el almacén (con el documento
             # dentro): se borra, sin tapar el fallo de la base de datos (500).
-            _descartar_original(factura_db)
+            await run_in_threadpool(_descartar_original, factura_db.id, factura_db.storage_key)
             raise
 
-        trabajo = cola.encolar_procesamiento(factura_db.id)
+        # También en el pool de hilos: redis-py es síncrono y, con la cola inline, es
+        # el trabajo entero (VLM incluido) el que correría en el bucle de eventos. El
+        # trabajo inline sigue ejecutándose dentro de esta petición, solo en otro hilo.
+        try:
+            trabajo = await run_in_threadpool(cola.encolar_procesamiento, factura_db.id)
+        except cola.TrabajoSinConfirmar as exc:
+            # El trabajo se envió y Redis no respondió: puede estar encolado, y un
+            # worker puede estar ya procesando la factura (o haber terminado). No se
+            # borra nada. La factura pasa a failed con el motivo, con su original, solo
+            # si sigue en received: si un worker ya la ha tomado no se le pisa el
+            # estado, y si el trabajo llega después, el propio job la saca de failed.
+            # Si no llegó, queda visible entre las fallidas para volver a subirla. Se
+            # responde 503 igualmente: la subida no está confirmada.
+            logger.error(
+                "La cola no ha confirmado el trabajo de la factura %s: %s", factura_db.id, exc
+            )
+            sesion.execute(
+                update(models.Invoice)
+                .where(
+                    models.Invoice.id == factura_db.id,
+                    models.Invoice.status == models.RECEIVED,
+                )
+                .values(
+                    status=models.FAILED,
+                    error=(
+                        f"{exc}: el trabajo puede haberse encolado igualmente; si la "
+                        "factura no cambia de estado, vuelve a subirla"
+                    ),
+                )
+            )
+            sesion.commit()
+            raise HTTPException(503, "Cola de procesamiento no disponible") from exc
+        except cola.ColaNoDisponible as exc:
+            # El fallo es anterior al envío: con certeza no hay trabajo y, sin él,
+            # nadie procesaría la factura (no hay reencolado). Se deshace la subida
+            # entera, primero la fila y después el original (mejor esfuerzo), y se
+            # responde 503 como con el almacén caído. Si la fila no se puede borrar,
+            # ese fallo es el que se propaga (500): la factura se habría quedado
+            # guardada. El log identifica la factura por su id, no por la clave (lleva
+            # el nombre del fichero).
+            logger.error(
+                "No se puede encolar el procesamiento de la factura %s: %s", factura_db.id, exc
+            )
+            invoice_id, storage_key = factura_db.id, factura_db.storage_key
+            sesion.delete(factura_db)
+            sesion.commit()
+            await run_in_threadpool(_descartar_original, invoice_id, storage_key)
+            raise HTTPException(503, "Cola de procesamiento no disponible") from exc
         sesion.refresh(factura_db)
         return {**_resumen(factura_db), "job": trabajo}
 

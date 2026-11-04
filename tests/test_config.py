@@ -1,5 +1,6 @@
-"""Ajustes: el backend de almacenamiento ``s3`` (``minio`` como alias obsoleto) y los
-tiempos de espera y reintentos de su cliente."""
+"""Ajustes: el backend de almacenamiento ``s3`` (``minio`` como alias obsoleto), sus
+credenciales (la clave secreta, un ``SecretStr`` que no sale en ``repr``, volcados,
+errores ni logs) y los tiempos de espera y reintentos de su cliente."""
 
 import logging
 
@@ -93,14 +94,67 @@ def test_s3_con_credenciales_arranca(monkeypatch):
     ajustes = get_settings()
     assert ajustes.storage_backend == "s3"
     assert ajustes.s3_access_key == "docustruct-dev"
-    assert ajustes.s3_secret_key == "dev-rustfs-cambiame"
+    assert ajustes.s3_secret_key.get_secret_value() == "dev-rustfs-cambiame"
 
 
 def test_local_sin_credenciales_arranca(monkeypatch):
     _sin_credenciales(monkeypatch, "local")
     ajustes = get_settings()
     assert ajustes.storage_backend == "local"
-    assert (ajustes.s3_access_key, ajustes.s3_secret_key) == ("", "")
+    assert (ajustes.s3_access_key, ajustes.s3_secret_key.get_secret_value()) == ("", "")
+
+
+SECRETO_S3 = "clave-super-secreta-de-s3"
+
+
+@pytest.fixture
+def ajustes_con_secreto(monkeypatch):
+    """Backend ``s3`` con una clave secreta reconocible, para comprobar dónde no aparece."""
+    _sin_credenciales(monkeypatch, "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "docustruct-dev")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", SECRETO_S3)
+    return get_settings()
+
+
+def test_la_clave_secreta_de_s3_no_sale_en_repr_str_ni_volcados(ajustes_con_secreto):
+    """``s3_secret_key`` es un ``SecretStr``, como ``api_token``: el valor solo sale con
+    ``get_secret_value()``; ``repr``, ``str`` y los volcados del modelo la enmascaran."""
+    ajustes = ajustes_con_secreto
+    assert ajustes.s3_secret_key.get_secret_value() == SECRETO_S3
+    for texto in (
+        repr(ajustes),
+        str(ajustes),
+        repr(ajustes.s3_secret_key),
+        str(ajustes.s3_secret_key),
+        ajustes.model_dump_json(),
+        repr(ajustes.model_dump()),
+    ):
+        assert SECRETO_S3 not in texto
+        assert "**********" in texto
+    assert "docustruct-dev" in repr(ajustes)  # la clave de acceso no es secreta: se sigue viendo
+
+
+def test_la_clave_secreta_de_s3_no_sale_en_el_log(ajustes_con_secreto, caplog):
+    """Un ``logger.info`` con los ajustes (``%s`` o ``%r``) o con la clave no la filtra."""
+    registrador = logging.getLogger("docustruct.pruebas.config")
+    with caplog.at_level(logging.INFO, logger="docustruct.pruebas.config"):
+        registrador.info("ajustes: %s / %r", ajustes_con_secreto, ajustes_con_secreto)
+        registrador.info("clave: %s", ajustes_con_secreto.s3_secret_key)
+    assert SECRETO_S3 not in caplog.text
+    assert caplog.text.count("**********") >= 3
+
+
+def test_el_error_de_credenciales_no_imprime_la_clave_secreta(monkeypatch):
+    """Falta la clave de acceso y la secreta está: el ``ValidationError`` (lo que sale en el
+    traceback del arranque) no la muestra. ``errors()`` y ``json()`` llevan por defecto el
+    ``input`` crudo del validador del modelo, las cadenas del entorno antes de convertirse
+    en ``SecretStr``: no son para el log, y sin ``include_input`` tampoco la llevan."""
+    _sin_credenciales(monkeypatch, "s3")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", SECRETO_S3)
+    with pytest.raises(ValidationError, match="falta DS_S3_ACCESS_KEY") as error:
+        get_settings()
+    assert SECRETO_S3 not in str(error.value)
+    assert SECRETO_S3 not in repr(error.value.errors(include_input=False))
 
 
 def test_tiempos_y_reintentos_s3_por_defecto():

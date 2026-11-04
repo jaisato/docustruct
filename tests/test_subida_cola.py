@@ -3,15 +3,23 @@
 El original se guarda y la fila se confirma antes de encolar: si entonces Redis
 no está disponible, antes la petición acababa en 500 y la factura se quedaba en
 ``received`` con su ``storage_key`` y sin trabajo, y nadie la procesaría nunca
-(no hay reencolado). Ahora la subida se deshace entera, fila y original, y
-responde 503 ``Cola de procesamiento no disponible``. Con ``DS_QUEUE_INLINE=true``
-no interviene Redis y nada cambia.
+(no hay reencolado). Ahora:
+
+* si el fallo es anterior al envío del trabajo (``ColaNoDisponible``: el ``PING``
+  previo no pasa), la subida se deshace entera, fila y original, y responde 503
+  ``Cola de procesamiento no disponible``;
+* si el ``enqueue`` se envió y Redis no respondió (``TrabajoSinConfirmar``), el
+  trabajo puede existir y un worker estar procesando ya la factura: no se borra
+  nada, la factura pasa a ``failed`` con el motivo (solo si sigue en ``received``)
+  y la respuesta es el mismo 503.
+
+Con ``DS_QUEUE_INLINE=true`` no interviene Redis y nada cambia.
 
 Los backends del almacén son los de ``test_subida_almacen``. Redis es un puerto
 de loopback cerrado (el cliente real de redis-py y RQ: conexión rechazada al
-instante) o un doble de ``rq.Queue`` para el resto de errores y para la cola en
-marcha. Opcionalmente, contra un Redis real (sin worker: el trabajo se queda
-encolado)::
+instante) o, con el ``PING`` doblado, un doble de ``rq.Queue`` para los fallos
+posteriores al envío y para la cola en marcha. Opcionalmente, contra un Redis
+real (sin worker: el trabajo se queda encolado)::
 
     docker run --rm -d --name redis-pruebas -p 127.0.0.1:6379:6379 redis:7-alpine
     DS_TEST_REDIS_URL=redis://127.0.0.1:6379/0 pytest tests/test_subida_cola.py
@@ -21,9 +29,11 @@ import logging
 import os
 import socket
 import uuid
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
+import redis
 import rq
 from botocore.exceptions import EndpointConnectionError
 from fastapi.testclient import TestClient
@@ -34,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from docustruct.api.app import create_app
 from docustruct.config import get_settings
+from docustruct.db import base as db_base
 from docustruct.db import models
 from docustruct.intake import queue as cola
 from docustruct.intake import storage
@@ -44,6 +55,17 @@ DETALLE_503 = {"detail": "Cola de procesamiento no disponible"}
 #: Va en ``DS_REDIS_URL``: no debe salir ni en el log ni en el mensaje de la excepción.
 CONTRASENA_REDIS = "contrasena-secreta-de-redis"
 REDIS_URL_PRUEBAS = os.environ.get("DS_TEST_REDIS_URL")
+FALLOS_DE_CONEXION = [
+    errores_redis.ConnectionError("Error 111 connecting to redis:6379. Connection refused."),
+    errores_redis.BusyLoadingError("Redis is loading the dataset in memory"),
+    errores_redis.AuthenticationError("invalid username-password pair"),
+    errores_redis.MaxConnectionsError("Too many connections"),
+    errores_redis.TimeoutError("Timeout reading from socket"),
+]
+
+
+def _nombre_del_fallo(fallo: Exception) -> str:
+    return type(fallo).__name__
 
 
 def _puerto_cerrado() -> int:
@@ -70,6 +92,8 @@ class ColaFalsa:
         self.nombre: str | None = None
         self.conexion = None
         self.fallo: Exception | None = None
+        #: Lo que pasa en Redis antes de que falle la respuesta (un worker que ya trabaja).
+        self.antes_de_fallar: Callable[[str], None] | None = None
         self.encolados: list[tuple[str, tuple, dict]] = []
 
     def __call__(self, name: str, connection=None, **kwargs) -> "ColaFalsa":
@@ -79,6 +103,8 @@ class ColaFalsa:
 
     def enqueue(self, funcion: str, *args, **kwargs) -> SimpleNamespace:
         if self.fallo is not None:
+            if self.antes_de_fallar is not None:
+                self.antes_de_fallar(args[0])
             raise self.fallo
         self.encolados.append((funcion, args, kwargs))
         return SimpleNamespace(id=f"trabajo-{len(self.encolados)}")
@@ -86,8 +112,9 @@ class ColaFalsa:
 
 @pytest.fixture
 def cola_falsa(redis_caido, monkeypatch) -> ColaFalsa:
-    """``rq.Queue`` sustituida por el doble (la URL sigue siendo la del puerto cerrado: con el
-    doble nadie la usa, y así ningún test habla con un Redis de verdad)."""
+    """``PING`` que pasa y ``rq.Queue`` sustituida por el doble (la URL sigue siendo la del
+    puerto cerrado: con el doble nadie la usa, y así ningún test habla con un Redis real)."""
+    monkeypatch.setattr(redis.Redis, "ping", lambda self: True)
     doble = ColaFalsa()
     monkeypatch.setattr(rq, "Queue", doble)
     return doble
@@ -140,8 +167,15 @@ def _registros_api(caplog) -> list[logging.LogRecord]:
     return [r for r in caplog.records if r.name == "docustruct.api.app"]
 
 
+def _factura(invoice_id: str) -> tuple[str, str | None, str | None]:
+    """``(estado, error, storage_key)`` de la factura."""
+    with db_base.crear_sesion() as sesion:
+        factura_db = sesion.get(models.Invoice, invoice_id)
+        return factura_db.status, factura_db.error, factura_db.storage_key
+
+
 def test_redis_caido_da_503_sin_factura_ni_original(redis_caido, almacen, cliente, caplog):
-    """El cliente real de redis-py contra el puerto cerrado: ``ConnectionError`` al encolar."""
+    """El cliente real de redis-py contra el puerto cerrado: ``ConnectionError`` al conectar."""
     with caplog.at_level(logging.WARNING, logger="docustruct.api.app"):
         respuesta = _subir(cliente)
     assert respuesta.status_code == 503
@@ -158,25 +192,68 @@ def test_redis_caido_da_503_sin_factura_ni_original(redis_caido, almacen, client
     assert redis_caido not in caplog.text  # ni el host y el puerto de Redis
 
 
-@pytest.mark.parametrize(
-    "fallo",
-    [
-        errores_redis.ConnectionError("Error 111 connecting to redis:6379. Connection refused."),
-        errores_redis.BusyLoadingError("Redis is loading the dataset in memory"),
-        errores_redis.AuthenticationError("invalid username-password pair"),
-        errores_redis.MaxConnectionsError("Too many connections"),
-        errores_redis.TimeoutError("Timeout reading from socket"),
-    ],
-    ids=lambda fallo: type(fallo).__name__,
-)
-def test_fallos_de_conexion_con_redis_dan_503_sin_factura(cola_falsa, almacen, cliente, fallo):
-    """``ConnectionError`` de redis-py y sus subclases, y ``TimeoutError``: la cola no está."""
-    cola_falsa.fallo = fallo
+@pytest.mark.parametrize("fallo", FALLOS_DE_CONEXION, ids=_nombre_del_fallo)
+def test_fallos_antes_de_enviar_el_trabajo_dan_503_sin_factura(
+    cola_falsa, almacen, cliente, monkeypatch, fallo
+):
+    """``ConnectionError`` de redis-py y sus subclases, y ``TimeoutError``, en el ``PING``
+    previo: con certeza no hay trabajo y la subida se deshace."""
+
+    def ping_que_falla(self):
+        raise fallo
+
+    monkeypatch.setattr(redis.Redis, "ping", ping_que_falla)
     respuesta = _subir(cliente)
     assert respuesta.status_code == 503
     assert respuesta.json() == DETALLE_503
     assert _facturas() == []
     assert almacen.vacio()
+    assert cola_falsa.encolados == []
+
+
+@pytest.mark.parametrize(
+    "fallo", [FALLOS_DE_CONEXION[0], FALLOS_DE_CONEXION[-1]], ids=_nombre_del_fallo
+)
+def test_fallo_tras_enviar_el_trabajo_conserva_la_factura_en_failed(
+    cola_falsa, almacen, cliente, caplog, fallo
+):
+    """El ``enqueue`` salió y la respuesta no llegó: el trabajo puede existir, así que no se
+    borra nada; la factura queda ``failed`` con el motivo y su original, y la respuesta es 503."""
+    cola_falsa.fallo = fallo
+    with caplog.at_level(logging.WARNING, logger="docustruct.api.app"):
+        respuesta = _subir(cliente)
+    assert respuesta.status_code == 503
+    assert respuesta.json() == DETALLE_503
+    [(invoice_id, estado, clave)] = _facturas()
+    assert (estado, clave) == (models.FAILED, f"{invoice_id}/{NOMBRE}")
+    assert almacen.objetos() == [clave]
+    error = _factura(invoice_id)[1]
+    assert error.startswith(f"La cola no ha confirmado el trabajo ({type(fallo).__name__})")
+    assert "vuelve a subirla" in error
+    registros = _registros_api(caplog)
+    assert [r.levelname for r in registros] == ["ERROR"]
+    mensaje = registros[0].getMessage()
+    assert mensaje.startswith(f"La cola no ha confirmado el trabajo de la factura {invoice_id}: ")
+    assert "Ana" not in caplog.text
+    assert CONTRASENA_REDIS not in caplog.text
+
+
+def test_si_un_worker_ya_tomo_la_factura_no_se_le_pisa_el_estado(cola_falsa, almacen, cliente):
+    """Redis encoló el trabajo y un worker lo empezó antes de que la API recibiera el fallo:
+    la factura sigue en el estado que le puso el worker, sin error, y el original intacto."""
+
+    def el_worker_la_procesa(invoice_id: str) -> None:
+        with db_base.crear_sesion() as sesion:
+            sesion.get(models.Invoice, invoice_id).status = models.PROCESSING
+            sesion.commit()
+
+    cola_falsa.fallo = errores_redis.ConnectionError("Connection closed by server.")
+    cola_falsa.antes_de_fallar = el_worker_la_procesa
+    respuesta = _subir(cliente)
+    assert respuesta.status_code == 503  # la subida no está confirmada para el cliente
+    [(invoice_id, estado, clave)] = _facturas()
+    assert _factura(invoice_id) == (models.PROCESSING, None, clave)
+    assert almacen.objetos() == [clave]
 
 
 def test_otro_fallo_al_encolar_sigue_siendo_500(monkeypatch, cliente):
@@ -266,9 +343,18 @@ def test_si_el_original_no_se_puede_borrar_avisa_y_sigue_siendo_503(
 def test_encolar_con_redis_caido_es_cola_no_disponible_sin_la_url(redis_caido):
     with pytest.raises(cola.ColaNoDisponible, match=r"\(ConnectionError\)$") as error:
         cola.encolar_procesamiento("abc")
+    assert not isinstance(error.value, cola.TrabajoSinConfirmar)  # falló antes de enviar nada
     assert isinstance(error.value.__cause__, errores_redis.ConnectionError)
     assert CONTRASENA_REDIS not in str(error.value)
     assert redis_caido not in str(error.value)
+
+
+def test_encolar_con_fallo_tras_el_envio_es_trabajo_sin_confirmar(cola_falsa):
+    cola_falsa.fallo = errores_redis.TimeoutError("Timeout reading from socket")
+    with pytest.raises(cola.TrabajoSinConfirmar, match=r"\(TimeoutError\)$") as error:
+        cola.encolar_procesamiento("abc")
+    assert isinstance(error.value, cola.ColaNoDisponible)
+    assert isinstance(error.value.__cause__, errores_redis.TimeoutError)
 
 
 @pytest.mark.skipif(not REDIS_URL_PRUEBAS, reason="sin DS_TEST_REDIS_URL no hay Redis")

@@ -7,8 +7,11 @@ Endpoints:
   tamaño está limitado por ``DS_MAX_UPLOAD_MB``. El original se guarda antes
   que la fila de la factura: si el almacén no está disponible responde 503 y no
   queda factura ni trabajo encolado. Si la que no está disponible es la cola de
-  trabajos (Redis), también responde 503 y deshace la subida (fila y original):
-  nadie procesaría una factura guardada sin trabajo.
+  trabajos (Redis), también responde 503: si el fallo es anterior al envío del
+  trabajo deshace la subida (fila y original), porque nadie procesaría una
+  factura guardada sin trabajo; si el trabajo se envió y Redis no lo confirmó,
+  conserva fila y original y deja la factura en ``failed`` con el motivo, salvo
+  que un worker ya la haya tomado.
 * ``GET /invoices``: lista con filtro por estado y paginación.
 * ``GET /invoices/{id}``: estado + última extracción (factura, validación, confianza).
 * ``GET /invoices/{id}/file``: bytes del documento original como adjunto (para
@@ -49,7 +52,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
@@ -561,13 +564,41 @@ def create_app() -> FastAPI:
         # trabajo inline sigue ejecutándose dentro de esta petición, solo en otro hilo.
         try:
             trabajo = await run_in_threadpool(cola.encolar_procesamiento, factura_db.id)
+        except cola.TrabajoSinConfirmar as exc:
+            # El trabajo se envió y Redis no respondió: puede estar encolado, y un
+            # worker puede estar ya procesando la factura (o haber terminado). No se
+            # borra nada. La factura pasa a failed con el motivo, con su original, solo
+            # si sigue en received: si un worker ya la ha tomado no se le pisa el
+            # estado, y si el trabajo llega después, el propio job la saca de failed.
+            # Si no llegó, queda visible entre las fallidas para volver a subirla. Se
+            # responde 503 igualmente: la subida no está confirmada.
+            logger.error(
+                "La cola no ha confirmado el trabajo de la factura %s: %s", factura_db.id, exc
+            )
+            sesion.execute(
+                update(models.Invoice)
+                .where(
+                    models.Invoice.id == factura_db.id,
+                    models.Invoice.status == models.RECEIVED,
+                )
+                .values(
+                    status=models.FAILED,
+                    error=(
+                        f"{exc}: el trabajo puede haberse encolado igualmente; si la "
+                        "factura no cambia de estado, vuelve a subirla"
+                    ),
+                )
+            )
+            sesion.commit()
+            raise HTTPException(503, "Cola de procesamiento no disponible") from exc
         except cola.ColaNoDisponible as exc:
-            # La fila ya está confirmada, pero sin trabajo nadie la procesaría nunca
-            # (no hay reencolado): se deshace la subida entera, primero la fila y
-            # después el original (mejor esfuerzo), y se responde 503 como con el
-            # almacén caído. Si la fila no se puede borrar, ese fallo es el que se
-            # propaga (500): la factura se habría quedado guardada. El log identifica
-            # la factura por su id, no por la clave (lleva el nombre del fichero).
+            # El fallo es anterior al envío: con certeza no hay trabajo y, sin él,
+            # nadie procesaría la factura (no hay reencolado). Se deshace la subida
+            # entera, primero la fila y después el original (mejor esfuerzo), y se
+            # responde 503 como con el almacén caído. Si la fila no se puede borrar,
+            # ese fallo es el que se propaga (500): la factura se habría quedado
+            # guardada. El log identifica la factura por su id, no por la clave (lleva
+            # el nombre del fichero).
             logger.error(
                 "No se puede encolar el procesamiento de la factura %s: %s", factura_db.id, exc
             )

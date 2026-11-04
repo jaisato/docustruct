@@ -532,8 +532,15 @@ cargando el dataset, credenciales rechazadas, tiempo de espera agotado), la fila
 ya está confirmada pero nadie la procesaría (no hay reencolado): la API la
 borra, borra el original (mejor esfuerzo) y responde 503 `Cola de procesamiento
 no disponible`, para que el cliente repita la subida entera; antes respondía 500
-y la factura se quedaba en `received` con su `storage_key` y sin trabajo. Con
-`DS_QUEUE_INLINE=true` no hay cola y nada cambia.
+y la factura se quedaba en `received` con su `storage_key` y sin trabajo. Eso
+solo cuando el fallo es anterior al envío del trabajo (un `PING` previo, que
+abre la conexión y autentica, no pasa). Si el `enqueue` se envió y Redis no
+respondió (conexión cortada, tiempo de espera agotado), el trabajo puede existir
+y un worker puede estar ya procesando la factura: la API no borra nada, deja la
+factura en `failed` con el motivo en `error` (solo si sigue en `received`: si un
+worker ya la ha tomado no le pisa el estado, y si el trabajo llega después el
+propio job la saca de `failed`) y responde el mismo 503; si no cambia de estado,
+hay que volver a subirla. Con `DS_QUEUE_INLINE=true` no hay cola y nada cambia.
 Las llamadas al almacén y el encolado (o el trabajo inline) son síncronos y la
 API los ejecuta en el pool de hilos de Starlette: una subida que espere a un
 almacén lento, hasta los tiempos de `DS_S3_*`, no detiene el bucle de eventos

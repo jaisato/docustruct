@@ -168,6 +168,8 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
 | `DS_STORAGE_BACKEND` | `local` (`s3` en compose) | `local` o `s3`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`). `minio`, el valor anterior, sigue valiendo como alias de `s3`, pero está obsoleto y avisa en el log |
+| `DS_S3_ENDPOINT` / `DS_S3_BUCKET` | `http://localhost:9002` / `docustruct` | Endpoint y bucket del almacén S3 (en compose, el servicio `rustfs`) |
+| `DS_S3_ACCESS_KEY` / `DS_S3_SECRET_KEY` | — | Credenciales del almacén S3, sin valor por defecto: con `DS_STORAGE_BACKEND=s3` son obligatorias y la aplicación no arranca sin ellas (una vacía cuenta como ausente). Compose las toma de `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` |
 | `DS_S3_CONNECT_TIMEOUT_SECONDS` / `DS_S3_READ_TIMEOUT_SECONDS` / `DS_S3_MAX_ATTEMPTS` | `3` / `10` / `3` | Tiempos de espera del cliente S3 (segundos) e intentos en total, el primero incluido: acotan cuánto tarda el 503 con el almacén caído (por defecto, 9 s más la espera entre reintentos, < 3 s, si el endpoint no responde) |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
@@ -206,8 +208,9 @@ desarrollo, borra el volumen antiguo a mano cuando quieras:
 
 **Almacén S3 externo (AWS S3 u otro compatible).** El backend `s3` vale para
 cualquier almacén compatible: `DS_S3_ENDPOINT` (en AWS, el de la región, p. ej.
-`https://s3.eu-south-2.amazonaws.com`), `DS_S3_BUCKET` y las credenciales. La
-aplicación hace `HeadBucket` antes de cada subida (y `CreateBucket` si responde
+`https://s3.eu-south-2.amazonaws.com`), `DS_S3_BUCKET` y las credenciales
+(`DS_S3_ACCESS_KEY` y `DS_S3_SECRET_KEY`, obligatorias: no hay valor por
+defecto). La aplicación hace `HeadBucket` antes de cada subida (y `CreateBucket` si responde
 404), `PutObject`, `GetObject` y, si la base de datos falla justo después de
 subir, `DeleteObject` del original huérfano. En AWS el usuario del bucket
 necesita como mínimo esta política. `s3:ListBucket` no es opcional: sin él

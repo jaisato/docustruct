@@ -11,6 +11,8 @@ from docustruct.config import get_settings
 
 def _backend(monkeypatch, valor: str) -> str:
     monkeypatch.setenv("DS_STORAGE_BACKEND", valor)
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")  # el backend s3 las exige
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     get_settings.cache_clear()
     return get_settings().storage_backend
 
@@ -39,6 +41,66 @@ def test_minio_se_normaliza_a_s3_con_un_solo_aviso(monkeypatch, caplog):
 def test_backend_no_valido_falla(monkeypatch, valor):
     with pytest.raises(ValidationError, match="storage_backend"):
         _backend(monkeypatch, valor)
+
+
+CREDENCIALES = ("DS_S3_ACCESS_KEY", "DS_S3_SECRET_KEY")
+
+
+def _sin_credenciales(monkeypatch, backend: str) -> None:
+    monkeypatch.setenv("DS_STORAGE_BACKEND", backend)
+    for variable in CREDENCIALES:
+        monkeypatch.delenv(variable, raising=False)
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("backend", ["s3", "minio"])
+def test_s3_sin_credenciales_falla_y_nombra_las_variables(monkeypatch, backend):
+    """Ya no hay ``minioadmin`` por defecto; ``minio``, como alias, exige lo mismo que ``s3``."""
+    _sin_credenciales(monkeypatch, backend)
+    with pytest.raises(ValidationError) as error:
+        get_settings()
+    mensaje = str(error.value)
+    assert "DS_STORAGE_BACKEND=s3 exige DS_S3_ACCESS_KEY y DS_S3_SECRET_KEY" in mensaje
+    assert "faltan DS_S3_ACCESS_KEY y DS_S3_SECRET_KEY" in mensaje
+    assert ".env.example" in mensaje
+
+
+@pytest.mark.parametrize(("presente", "ausente"), [CREDENCIALES, CREDENCIALES[::-1]])
+@pytest.mark.parametrize("valor_ausente", ["", "   "], ids=["vacia", "en-blanco"])
+def test_s3_con_una_sola_credencial_dice_cual_falta(monkeypatch, presente, ausente, valor_ausente):
+    _sin_credenciales(monkeypatch, "s3")
+    monkeypatch.setenv(presente, "clave-de-pruebas")
+    monkeypatch.setenv(ausente, valor_ausente)  # vacía o en blanco, como la pasa compose sin .env
+    with pytest.raises(ValidationError, match=f"falta {ausente}\\)"):
+        get_settings()
+
+
+def test_el_error_de_credenciales_no_imprime_los_demas_ajustes(monkeypatch):
+    """Un validador del modelo entero recibe todos los ajustes: el error no debe mostrarlos."""
+    _sin_credenciales(monkeypatch, "s3")
+    monkeypatch.setenv("DS_API_TOKEN", "token-super-secreto")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "clave-super-secreta")
+    with pytest.raises(ValidationError, match="falta DS_S3_ACCESS_KEY") as error:
+        get_settings()
+    assert "secret" not in str(error.value)
+    assert "input_value" not in str(error.value)
+
+
+def test_s3_con_credenciales_arranca(monkeypatch):
+    _sin_credenciales(monkeypatch, "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "docustruct-dev")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "dev-rustfs-cambiame")
+    ajustes = get_settings()
+    assert ajustes.storage_backend == "s3"
+    assert ajustes.s3_access_key == "docustruct-dev"
+    assert ajustes.s3_secret_key == "dev-rustfs-cambiame"
+
+
+def test_local_sin_credenciales_arranca(monkeypatch):
+    _sin_credenciales(monkeypatch, "local")
+    ajustes = get_settings()
+    assert ajustes.storage_backend == "local"
+    assert (ajustes.s3_access_key, ajustes.s3_secret_key) == ("", "")
 
 
 def test_tiempos_y_reintentos_s3_por_defecto():

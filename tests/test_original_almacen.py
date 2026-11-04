@@ -142,6 +142,8 @@ def s3(monkeypatch) -> ClienteS3Falso:
     """Backend S3 con el cliente en memoria en lugar del de boto3."""
     cliente = ClienteS3Falso()
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setattr(storage, "_cliente_s3", lambda ajustes: cliente)
     get_settings.cache_clear()
     return cliente
@@ -232,6 +234,8 @@ def test_clave_local_fuera_del_directorio_sigue_dando_404(cliente):
 def test_endpoint_s3_mal_configurado_da_503_y_no_404(monkeypatch, cliente):
     # boto3 rechaza el endpoint sin esquema con un ValueError, que antes acababa en 404.
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setenv("DS_S3_ENDPOINT", "localhost:9002")
     get_settings.cache_clear()
     invoice_id = _factura_con_clave(f"abc/{NOMBRE}")
@@ -293,6 +297,8 @@ def test_s3_cuerpo_cortado_es_almacen_no_disponible(s3, monkeypatch):
 
 def test_s3_endpoint_no_valido_es_almacen_no_disponible(monkeypatch):
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setenv("DS_S3_ENDPOINT", "localhost:9002")
     get_settings.cache_clear()
     with pytest.raises(storage.AlmacenNoDisponible, match="DS_S3_ENDPOINT"):

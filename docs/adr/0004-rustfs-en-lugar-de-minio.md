@@ -91,3 +91,8 @@ Los nombres de la configuración se conservan:
   petición más por lectura para averiguarlo. El RustFS del compose usa sus
   credenciales raíz, con todos los permisos, y responde `NoSuchKey`. La
   política mínima está en el README (Configuración > Almacén S3 externo).
+- Hecho después: `DS_S3_ACCESS_KEY` y `DS_S3_SECRET_KEY` ya no tienen valor
+  por defecto (`minioadmin`, el de MinIO). Con `DS_STORAGE_BACKEND=s3` son
+  obligatorias y la aplicación no arranca sin ellas, igual que RustFS no
+  arranca con la suya vacía; el compose se las pasa desde `RUSTFS_*` (o
+  `MINIO_ROOT_*`), así que un `.env` anterior sigue valiendo.

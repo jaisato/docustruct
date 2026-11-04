@@ -77,6 +77,8 @@ def s3(monkeypatch) -> ClienteS3Falso:
     """Backend S3 con el cliente en memoria en lugar del de boto3."""
     cliente = ClienteS3Falso()
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setattr(storage, "_cliente_s3", lambda ajustes: cliente)
     get_settings.cache_clear()
     return cliente

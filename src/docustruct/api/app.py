@@ -4,7 +4,9 @@ Endpoints:
 
 * ``POST /invoices``: sube un PDF/imagen, guarda el original y encola el job.
   El tipo se detecta por el contenido (PDF, PNG, JPEG, WebP o TIFF) y el
-  tamaño está limitado por ``DS_MAX_UPLOAD_MB``.
+  tamaño está limitado por ``DS_MAX_UPLOAD_MB``. El original se guarda antes
+  que la fila de la factura: si el almacén no está disponible responde 503 y no
+  queda factura ni trabajo encolado.
 * ``GET /invoices``: lista con filtro por estado y paginación.
 * ``GET /invoices/{id}``: estado + última extracción (factura, validación, confianza).
 * ``GET /invoices/{id}/file``: bytes del documento original como adjunto (para
@@ -334,6 +336,23 @@ def _ultima_extraccion(factura_db: models.Invoice) -> models.Extraction | None:
     return factura_db.extractions[-1] if factura_db.extractions else None
 
 
+def _descartar_original(factura_db: models.Invoice) -> None:
+    """Borra el original de una factura cuya fila no se ha guardado (mejor esfuerzo).
+
+    Un fallo al borrar solo se registra: el que se responde es el de la base de
+    datos, y el objeto huérfano se localiza por el id de la factura, que es el
+    prefijo de su clave.
+    """
+    if not factura_db.storage_key:
+        return
+    try:
+        storage.borrar_original(factura_db.storage_key)
+    except Exception as exc:  # noqa: BLE001 - no debe tapar el fallo original
+        logger.warning(
+            "No se ha podido borrar el original huérfano de la factura %s: %s", factura_db.id, exc
+        )
+
+
 _ESTADOS_CONTABLES = (models.AUTO_APPROVED, models.APPROVED, models.CORRECTED)
 _COLUMNAS_CONTABLES = (
     "invoice_id",
@@ -499,12 +518,29 @@ def create_app() -> FastAPI:
                 415, "Tipo de documento no soportado: se admiten PDF, PNG, JPEG, WebP y TIFF"
             )
 
-        factura_db = models.Invoice(filename=nombre, content_type=tipo)
+        # Primero el original y después la fila, en una sola confirmación: ninguna
+        # factura guardada se queda sin storage_key y, si el almacén falla, no queda
+        # fila ni se encola nada. El id se asigna aquí porque la clave del objeto lo
+        # lleva. La subida no va dentro de una transacción abierta: con SQLite
+        # bloquearía al resto de escritores mientras dura (hasta los tiempos de
+        # espera del almacén).
+        factura_db = models.Invoice(id=models.nuevo_id(), filename=nombre, content_type=tipo)
+        try:
+            factura_db.storage_key = storage.guardar_original(factura_db.id, nombre, datos)
+        except storage.AlmacenNoDisponible as exc:
+            # Mismo criterio y mismo detalle que en GET /invoices/{id}/file: falla un
+            # servicio del que depende la API, no la petición. El log identifica la
+            # factura por su id, no por la clave (lleva el nombre del fichero).
+            logger.error("No se puede guardar el original de la factura %s: %s", factura_db.id, exc)
+            raise HTTPException(503, "Almacén de originales no disponible") from exc
         sesion.add(factura_db)
-        sesion.commit()
-
-        factura_db.storage_key = storage.guardar_original(factura_db.id, nombre, datos)
-        sesion.commit()
+        try:
+            sesion.commit()
+        except Exception:
+            # Sin fila, el original sería un huérfano en el almacén (con el documento
+            # dentro): se borra, sin tapar el fallo de la base de datos (500).
+            _descartar_original(factura_db)
+            raise
 
         trabajo = cola.encolar_procesamiento(factura_db.id)
         sesion.refresh(factura_db)

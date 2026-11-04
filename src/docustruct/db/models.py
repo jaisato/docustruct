@@ -24,7 +24,9 @@ FAILED = "failed"
 ESTADOS = (RECEIVED, PROCESSING, AUTO_APPROVED, NEEDS_REVIEW, CORRECTED, APPROVED, FAILED)
 
 
-def _uuid() -> str:
+def nuevo_id() -> str:
+    """Id de una fila nueva. La API lo asigna a la factura antes de guardarla, porque la
+    clave del original lo lleva y el original se guarda primero."""
     return uuid.uuid4().hex
 
 
@@ -37,7 +39,7 @@ class Invoice(Base):
 
     __tablename__ = "invoices"
 
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=nuevo_id)
     filename: Mapped[str] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(100))
     storage_key: Mapped[str | None] = mapped_column(String(512), default=None)
@@ -61,7 +63,7 @@ class Extraction(Base):
 
     __tablename__ = "extractions"
 
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=nuevo_id)
     invoice_id: Mapped[str] = mapped_column(ForeignKey("invoices.id"), index=True)
     origen: Mapped[str] = mapped_column(String(32), default="vlm")  # vlm | revision_humana
     modelo: Mapped[str | None] = mapped_column(String(100), default=None)
@@ -80,7 +82,7 @@ class Correction(Base):
 
     __tablename__ = "corrections"
 
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=nuevo_id)
     invoice_id: Mapped[str] = mapped_column(ForeignKey("invoices.id"), index=True)
     extraction_id: Mapped[str | None] = mapped_column(
         ForeignKey("extractions.id"), default=None

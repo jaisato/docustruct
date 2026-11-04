@@ -43,6 +43,12 @@ x-env-comun: &env-comun
   DS_S3_BUCKET: docustruct
   DS_S3_ACCESS_KEY: *s3-access-key
   DS_S3_SECRET_KEY: *s3-secret-key
+  # Tiempos de espera y reintentos del cliente S3 (ver .env.example). Como con
+  # DS_MAX_UPLOAD_MB: el .env solo interpola este fichero, así que sin estas
+  # líneas el valor que se ponga allí no llegaría al contenedor.
+  DS_S3_CONNECT_TIMEOUT_SECONDS: ${DS_S3_CONNECT_TIMEOUT_SECONDS:-3}
+  DS_S3_READ_TIMEOUT_SECONDS: ${DS_S3_READ_TIMEOUT_SECONDS:-10}
+  DS_S3_MAX_ATTEMPTS: ${DS_S3_MAX_ATTEMPTS:-3}
   # Con el perfil gpu: http://ollama:11434/v1
   DS_VLM_BASE_URL: ${DS_VLM_BASE_URL:-http://host.docker.internal:11434/v1}
   DS_VLM_MODEL: ${DS_VLM_MODEL:-qwen2.5vl:3b}

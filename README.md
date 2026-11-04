@@ -168,6 +168,9 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
 | `DS_STORAGE_BACKEND` | `local` (`s3` en compose) | `local` o `s3`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`). `minio`, el valor anterior, sigue valiendo como alias de `s3`, pero está obsoleto y avisa en el log |
+| `DS_S3_ENDPOINT` / `DS_S3_BUCKET` | `http://localhost:9002` / `docustruct` | Endpoint y bucket del almacén S3 (en compose, el servicio `rustfs`) |
+| `DS_S3_ACCESS_KEY` / `DS_S3_SECRET_KEY` | — | Credenciales del almacén S3, sin valor por defecto: con `DS_STORAGE_BACKEND=s3` son obligatorias y la aplicación no arranca sin ellas (una vacía cuenta como ausente). Compose las toma de `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` |
+| `DS_S3_CONNECT_TIMEOUT_SECONDS` / `DS_S3_READ_TIMEOUT_SECONDS` / `DS_S3_MAX_ATTEMPTS` | `3` / `10` / `3` | Tiempos de espera del cliente S3 (segundos) e intentos en total, el primero incluido: acotan cuánto tarda el 503 con el almacén caído (por defecto, 9 s más la espera entre reintentos, < 3 s, si el endpoint no responde) |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
@@ -202,6 +205,48 @@ arranca RustFS. Si necesitas algún original de MinIO, descárgalo con un client
 S3 antes de quitar ese contenedor y súbelo después a RustFS; si eran datos de
 desarrollo, borra el volumen antiguo a mano cuando quieras:
 `docker volume rm docustruct_miniodata`.
+
+**Almacén S3 externo (AWS S3 u otro compatible).** El backend `s3` vale para
+cualquier almacén compatible: `DS_S3_ENDPOINT` (en AWS, el de la región, p. ej.
+`https://s3.eu-south-2.amazonaws.com`), `DS_S3_BUCKET` y las credenciales
+(`DS_S3_ACCESS_KEY` y `DS_S3_SECRET_KEY`, obligatorias: no hay valor por
+defecto). La aplicación hace `HeadBucket` antes de cada subida (y `CreateBucket` si responde
+404), `PutObject`, `GetObject` y, si la base de datos falla justo después de
+subir, `DeleteObject` del original huérfano. En AWS el usuario del bucket
+necesita como mínimo esta política. `s3:ListBucket` no es opcional: sin él
+`HeadBucket` responde 403 y ninguna subida pasa, y el `GetObject` de un objeto
+que no existe llega también como 403 `AccessDenied` en lugar de 404
+`NoSuchKey`, así que `GET /invoices/{id}/file` respondería 503 (almacén no
+disponible) en vez de 404 (original que falta). `s3:CreateBucket` solo hace
+falta si la aplicación debe crear el bucket; lo normal es crearlo antes y no
+darle ese permiso.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Bucket",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::docustruct"
+    },
+    {
+      "Sid": "Objetos",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::docustruct/*"
+    }
+  ]
+}
+```
+
+El RustFS del compose se usa con sus credenciales raíz, que tienen todos los
+permisos, así que allí un objeto que falta llega siempre como `NoSuchKey` y la
+API responde 404; la distinción solo se pierde con una política restringida
+como la de AWS. La API no lo comprueba en cada lectura (sería una petición más
+al almacén por cada original servido): si con AWS ves 503 donde esperabas 404,
+revisa primero `s3:ListBucket`.
 
 **Autenticación de la API.** Todos los endpoints salvo `/health` exigen
 `Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
@@ -440,7 +485,10 @@ La subida conserva únicamente el nombre final del archivo, tanto si el cliente
 envía una ruta POSIX como Windows. Se rechazan nombres vacíos o especiales.
 El almacenamiento local comprueba que las claves resueltas permanezcan dentro de
 `DS_STORAGE_DIR`, incluidos enlaces simbólicos, tanto al guardar como al leer.
-Los archivos normales mantienen sus claves `invoice_id/nombre`.
+Los archivos normales mantienen sus claves `invoice_id/nombre`. El original se
+escribe en un temporal del mismo directorio y se renombra encima, así que nunca
+hay un original a medias bajo su nombre; si la escritura falla (disco lleno,
+permisos), no queda ni el temporal ni el directorio de la factura.
 
 El tipo del documento se detecta por su contenido (firma inicial): se aceptan
 PDF, PNG, JPEG, WebP y TIFF, y cualquier otra cosa se rechaza con 415 aunque el
@@ -458,5 +506,24 @@ Si el original no está en el almacén (fichero borrado del disco u objeto que
 falta en S3: `NoSuchKey` o 404), responde 404. Si lo que falla es el almacén
 (credenciales, bucket inexistente, conexión, permisos o E/S del disco), responde
 503 `Almacén de originales no disponible`: el original puede seguir existiendo.
+En AWS S3 la distinción exige `s3:ListBucket` (sin él, un objeto que falta llega
+como 403 `AccessDenied` y da 503): ver «Almacén S3 externo» en
+[Configuración](#configuración).
 En los dos casos el log identifica la factura por su id, sin la clave del objeto
-(lleva el nombre del fichero), el endpoint ni las credenciales.
+(lleva el nombre del fichero), el endpoint ni las credenciales. Con el backend
+S3 el cliente espera `DS_S3_CONNECT_TIMEOUT_SECONDS` por conexión y
+`DS_S3_READ_TIMEOUT_SECONDS` por lectura y hace `DS_S3_MAX_ATTEMPTS` intentos en
+total (modo `standard` de botocore, con espera exponencial aleatoria entre
+intentos), así que el 503 llega en segundos: con los valores por defecto, en
+menos de 12 s si el endpoint no responde y en menos de 3 s si rechaza la
+conexión, frente a los minutos de los valores por defecto de boto3.
+`POST /invoices` guarda primero el original y solo después la fila de la
+factura, en una sola confirmación: si el almacén falla responde 503 con el
+mismo detalle y no queda factura, ni objeto, ni trabajo encolado (antes
+respondía 500 y dejaba una factura en `received` sin `storage_key`), así que
+toda factura guardada tiene `storage_key`. Si lo que falla es la base de datos
+después de subir el original, la API lo borra del almacén antes de responder
+500. Si la subida a S3 falla después de enviar el objeto (respuesta perdida o
+tiempo de espera agotado en el último reintento), el almacén puede haberlo
+guardado: la API intenta borrar la clave antes de responder 503, para no dejar
+originales huérfanos que cada reintento del cliente multiplicaría.

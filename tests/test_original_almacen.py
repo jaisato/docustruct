@@ -57,18 +57,39 @@ class ClienteS3Falso:
         self.objetos: dict[tuple[str, str], bytes] = {}
         #: Excepción que lanza ``get_object`` en lugar de leer.
         self.fallo: Exception | None = None
+        #: Excepciones que lanzan ``head_bucket``, ``create_bucket``, ``put_object`` y
+        #: ``delete_object`` en lugar de operar (subidas y limpieza a medias).
+        self.fallo_head: Exception | None = None
+        self.fallo_creacion: Exception | None = None
+        self.fallo_put: Exception | None = None
+        self.fallo_borrado: Exception | None = None
+        #: Excepción que lanza ``put_object`` después de guardar el objeto: el servidor
+        #: lo tiene, pero la respuesta se perdió o se agotó la espera (fallo ambiguo).
+        self.fallo_put_tras_guardar: Exception | None = None
+        #: Veces que se ha intentado crear el bucket y claves que se ha intentado borrar.
+        self.creaciones = 0
+        self.intentos_de_borrado: list[str] = []
 
     def head_bucket(self, Bucket: str) -> dict:
+        if self.fallo_head is not None:
+            raise self.fallo_head
         if Bucket not in self.buckets:
             raise error_s3("404", 404, "HeadBucket")
         return {}
 
     def create_bucket(self, Bucket: str) -> dict:
+        self.creaciones += 1
+        if self.fallo_creacion is not None:
+            raise self.fallo_creacion
         self.buckets.add(Bucket)
         return {}
 
     def put_object(self, Bucket: str, Key: str, Body: bytes) -> dict:
+        if self.fallo_put is not None:
+            raise self.fallo_put
         self.objetos[(Bucket, Key)] = Body
+        if self.fallo_put_tras_guardar is not None:
+            raise self.fallo_put_tras_guardar
         return {}
 
     def get_object(self, Bucket: str, Key: str) -> dict:
@@ -79,6 +100,13 @@ class ClienteS3Falso:
         if (Bucket, Key) not in self.objetos:
             raise error_s3("NoSuchKey", 404)
         return {"Body": io.BytesIO(self.objetos[(Bucket, Key)])}
+
+    def delete_object(self, Bucket: str, Key: str) -> dict:
+        self.intentos_de_borrado.append(Key)
+        if self.fallo_borrado is not None:
+            raise self.fallo_borrado
+        self.objetos.pop((Bucket, Key), None)  # 204 también si la clave no existe
+        return {}
 
 
 class AlmacenLocal:
@@ -121,6 +149,8 @@ def s3(monkeypatch) -> ClienteS3Falso:
     """Backend S3 con el cliente en memoria en lugar del de boto3."""
     cliente = ClienteS3Falso()
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setattr(storage, "_cliente_s3", lambda ajustes: cliente)
     get_settings.cache_clear()
     return cliente
@@ -211,6 +241,8 @@ def test_clave_local_fuera_del_directorio_sigue_dando_404(cliente):
 def test_endpoint_s3_mal_configurado_da_503_y_no_404(monkeypatch, cliente):
     # boto3 rechaza el endpoint sin esquema con un ValueError, que antes acababa en 404.
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setenv("DS_S3_ENDPOINT", "localhost:9002")
     get_settings.cache_clear()
     invoice_id = _factura_con_clave(f"abc/{NOMBRE}")
@@ -272,6 +304,8 @@ def test_s3_cuerpo_cortado_es_almacen_no_disponible(s3, monkeypatch):
 
 def test_s3_endpoint_no_valido_es_almacen_no_disponible(monkeypatch):
     monkeypatch.setenv("DS_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DS_S3_ACCESS_KEY", "pruebas")
+    monkeypatch.setenv("DS_S3_SECRET_KEY", "pruebas-secreta")
     monkeypatch.setenv("DS_S3_ENDPOINT", "localhost:9002")
     get_settings.cache_clear()
     with pytest.raises(storage.AlmacenNoDisponible, match="DS_S3_ENDPOINT"):

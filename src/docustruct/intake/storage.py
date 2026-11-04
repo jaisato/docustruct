@@ -18,9 +18,14 @@ falla en segundos.
 """
 
 import contextlib
+import logging
+import os
+import uuid
 from pathlib import Path
 
 from docustruct.config import Ajustes, get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class OriginalNoEncontrado(Exception):
@@ -164,15 +169,42 @@ def guardar_original(invoice_id: str, filename: str, datos: bytes) -> str:
     clave = f"{invoice_id}/{normalizar_nombre(filename)}"
     if ajustes.storage_backend == "s3":
         _guardar_s3(ajustes, clave, datos)
-        return clave
+    else:
+        _guardar_local(ajustes, invoice_id, clave, datos)
+    return clave
+
+
+def _guardar_local(ajustes: Ajustes, invoice_id: str, clave: str, datos: bytes) -> None:
+    """Escribe el original en un temporal del mismo directorio y lo renombra encima.
+
+    Así nunca hay un original a medio escribir bajo su nombre definitivo y, si la
+    escritura falla (disco lleno, permisos), lo que queda es el temporal, que se
+    borra junto con el directorio de la factura: sin fila que lo referencie, un
+    fichero parcial sobreviviría a los reintentos ocupando disco.
+    """
     ruta = _ruta_local(ajustes.storage_dir, clave)
+    temporal = ruta.parent / f".{uuid.uuid4().hex}.parcial"
     try:
         ruta.parent.mkdir(parents=True, exist_ok=True)
-        ruta.write_bytes(datos)
+        temporal.write_bytes(datos)
+        os.replace(temporal, ruta)
     except OSError as excepcion:
+        _descartar_parcial(temporal, invoice_id)
         _quitar_directorio_de_factura(ajustes, ruta)  # el recién creado, si quedó vacío
         raise _almacen_local_no_disponible(excepcion) from excepcion
-    return clave
+
+
+def _descartar_parcial(temporal: Path, invoice_id: str) -> None:
+    """Borra el temporal de una escritura fallida (mejor esfuerzo); si no se puede, avisa."""
+    try:
+        temporal.unlink(missing_ok=True)
+    except OSError as excepcion:
+        # El mensaje del sistema lleva la ruta: solo la clase y el id de la factura.
+        logger.warning(
+            "No se ha podido borrar el original a medio escribir de la factura %s: %s",
+            invoice_id,
+            type(excepcion).__name__,
+        )
 
 
 def _quitar_directorio_de_factura(ajustes: Ajustes, ruta: Path) -> None:

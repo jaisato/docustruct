@@ -8,6 +8,7 @@ subir, el original se borra. Los backends son los de ``test_original_almacen``:
 el directorio temporal de ``entorno_pruebas`` y el S3 en memoria.
 """
 
+import errno
 import logging
 from pathlib import Path
 
@@ -45,6 +46,19 @@ class AlmacenLocal:
             return escribir(ruta, datos)
 
         self.monkeypatch.setattr(Path, "write_bytes", escribir_sin_permiso)
+
+    def averiar_a_medias(self) -> None:
+        """La escritura crea el fichero, escribe la mitad y falla: el disco se llena (ENOSPC)."""
+        escribir = Path.write_bytes
+        raiz = self.raiz.resolve()
+
+        def escribir_a_medias(ruta: Path, datos: bytes) -> int:
+            if not ruta.is_relative_to(raiz):
+                return escribir(ruta, datos)
+            escribir(ruta, datos[: len(datos) // 2])
+            raise OSError(errno.ENOSPC, "No space left on device", str(ruta))
+
+        self.monkeypatch.setattr(Path, "write_bytes", escribir_a_medias)
 
     def objetos(self) -> list[str]:
         if not self.raiz.exists():
@@ -290,3 +304,67 @@ def test_borrar_original_con_el_almacen_caido_es_almacen_no_disponible(s3):
     with pytest.raises(storage.AlmacenNoDisponible, match="EndpointConnectionError") as error:
         storage.borrar_original(f"abc/{NOMBRE}")
     assert "Ana" not in str(error.value)
+
+
+def test_guardar_original_local_a_medias_no_deja_ni_fichero_ni_directorio(tmp_path, monkeypatch):
+    """La escritura crea el fichero y falla después (disco lleno): se borra lo escrito.
+
+    Antes solo se intentaba quitar el directorio, que con el fichero parcial dentro
+    no está vacío, y el original a medias se quedaba en disco sin fila que lo
+    referenciase.
+    """
+    almacen = AlmacenLocal(tmp_path / "originales", monkeypatch)
+    almacen.averiar_a_medias()
+    with pytest.raises(storage.AlmacenNoDisponible, match="OSError") as error:
+        storage.guardar_original("abc", NOMBRE, PDF)
+    assert "Ana" not in str(error.value)
+    assert not (tmp_path / "originales" / "abc").exists()  # ni el fichero ni el directorio
+    assert almacen.vacio()
+
+
+def test_subida_local_con_el_disco_lleno_da_503_sin_dejar_nada(
+    tmp_path, monkeypatch, cliente, encolados
+):
+    almacen = AlmacenLocal(tmp_path / "originales", monkeypatch)
+    almacen.averiar_a_medias()
+    respuesta = _subir(cliente)
+    assert respuesta.status_code == 503
+    assert respuesta.json() == DETALLE_503
+    assert _facturas() == []
+    assert encolados == []
+    assert almacen.vacio()
+
+
+def test_guardar_original_local_escribe_en_un_temporal_y_no_lo_deja(tmp_path):
+    """Nunca hay un original a medias bajo su nombre: se escribe aparte y se renombra encima."""
+    clave = storage.guardar_original("abc", NOMBRE, PDF)
+    directorio = tmp_path / "originales" / "abc"
+    assert [ruta.name for ruta in directorio.iterdir()] == [NOMBRE]
+    assert storage.leer_original(clave) == PDF
+
+
+def test_si_el_parcial_no_se_puede_borrar_avisa_sin_la_clave(tmp_path, monkeypatch, caplog):
+    almacen = AlmacenLocal(tmp_path / "originales", monkeypatch)
+    almacen.averiar_a_medias()
+    raiz = almacen.raiz.resolve()
+    borrar = Path.unlink
+
+    def no_borrar(ruta: Path, missing_ok: bool = False) -> None:
+        if ruta.is_relative_to(raiz):
+            raise PermissionError(errno.EACCES, "Permission denied", str(ruta))
+        borrar(ruta, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", no_borrar)
+    with (
+        caplog.at_level(logging.WARNING, logger="docustruct.intake.storage"),
+        pytest.raises(storage.AlmacenNoDisponible, match="OSError"),
+    ):
+        storage.guardar_original("abc", NOMBRE, PDF)
+    avisos = [r for r in caplog.records if r.name == "docustruct.intake.storage"]
+    assert [r.levelname for r in avisos] == ["WARNING"]
+    assert "No se ha podido borrar el original a medio escribir de la factura abc" in avisos[
+        0
+    ].getMessage()
+    assert "PermissionError" in avisos[0].getMessage()
+    assert "Ana" not in caplog.text
+    assert "parcial" not in caplog.text  # tampoco la ruta del temporal

@@ -485,7 +485,10 @@ La subida conserva únicamente el nombre final del archivo, tanto si el cliente
 envía una ruta POSIX como Windows. Se rechazan nombres vacíos o especiales.
 El almacenamiento local comprueba que las claves resueltas permanezcan dentro de
 `DS_STORAGE_DIR`, incluidos enlaces simbólicos, tanto al guardar como al leer.
-Los archivos normales mantienen sus claves `invoice_id/nombre`.
+Los archivos normales mantienen sus claves `invoice_id/nombre`. El original se
+escribe en un temporal del mismo directorio y se renombra encima, así que nunca
+hay un original a medias bajo su nombre; si la escritura falla (disco lleno,
+permisos), no queda ni el temporal ni el directorio de la factura.
 
 El tipo del documento se detecta por su contenido (firma inicial): se aceptan
 PDF, PNG, JPEG, WebP y TIFF, y cualquier otra cosa se rechaza con 415 aunque el

@@ -25,6 +25,13 @@ Todos los endpoints salvo ``/health`` exigen ``Authorization: Bearer
 ``Content-Length`` antes de leer el cuerpo de la petición y corta con 413 en
 cuanto lo recibido supera el límite de la ruta (cuerpos ``chunked`` incluidos);
 ``exigir_token`` queda como dependencia de defensa en profundidad.
+
+``subir_factura`` es el único manejador ``async`` (lee el fichero con
+``await``); el almacén de originales (boto3 o ficheros) y el encolado (redis-py,
+o el trabajo entero con ``DS_QUEUE_INLINE``) son síncronos y van al pool de hilos
+de Starlette, el mismo en el que corren los manejadores ``def``: una subida que
+espere a un almacén lento (hasta los tiempos de ``DS_S3_*``) no detiene el bucle
+de eventos ni las demás peticiones.
 """
 
 import csv
@@ -44,6 +51,7 @@ from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
@@ -525,10 +533,14 @@ def create_app() -> FastAPI:
         # fila ni se encola nada. El id se asigna aquí porque la clave del objeto lo
         # lleva. La subida no va dentro de una transacción abierta: con SQLite
         # bloquearía al resto de escritores mientras dura (hasta los tiempos de
-        # espera del almacén).
+        # espera del almacén). Y va al pool de hilos: boto3 y la E/S de ficheros son
+        # síncronos y, en el bucle de eventos, esa misma espera detendría todas las
+        # demás peticiones. run_in_threadpool relanza la excepción tal cual.
         factura_db = models.Invoice(id=models.nuevo_id(), filename=nombre, content_type=tipo)
         try:
-            factura_db.storage_key = storage.guardar_original(factura_db.id, nombre, datos)
+            factura_db.storage_key = await run_in_threadpool(
+                storage.guardar_original, factura_db.id, nombre, datos
+            )
         except storage.AlmacenNoDisponible as exc:
             # Mismo criterio y mismo detalle que en GET /invoices/{id}/file: falla un
             # servicio del que depende la API, no la petición. El log identifica la
@@ -541,11 +553,14 @@ def create_app() -> FastAPI:
         except Exception:
             # Sin fila, el original sería un huérfano en el almacén (con el documento
             # dentro): se borra, sin tapar el fallo de la base de datos (500).
-            _descartar_original(factura_db.id, factura_db.storage_key)
+            await run_in_threadpool(_descartar_original, factura_db.id, factura_db.storage_key)
             raise
 
+        # También en el pool de hilos: redis-py es síncrono y, con la cola inline, es
+        # el trabajo entero (VLM incluido) el que correría en el bucle de eventos. El
+        # trabajo inline sigue ejecutándose dentro de esta petición, solo en otro hilo.
         try:
-            trabajo = cola.encolar_procesamiento(factura_db.id)
+            trabajo = await run_in_threadpool(cola.encolar_procesamiento, factura_db.id)
         except cola.ColaNoDisponible as exc:
             # La fila ya está confirmada, pero sin trabajo nadie la procesaría nunca
             # (no hay reencolado): se deshace la subida entera, primero la fila y
@@ -559,7 +574,7 @@ def create_app() -> FastAPI:
             invoice_id, storage_key = factura_db.id, factura_db.storage_key
             sesion.delete(factura_db)
             sesion.commit()
-            _descartar_original(invoice_id, storage_key)
+            await run_in_threadpool(_descartar_original, invoice_id, storage_key)
             raise HTTPException(503, "Cola de procesamiento no disponible") from exc
         sesion.refresh(factura_db)
         return {**_resumen(factura_db), "job": trabajo}

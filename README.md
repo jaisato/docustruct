@@ -534,3 +534,7 @@ borra, borra el original (mejor esfuerzo) y responde 503 `Cola de procesamiento
 no disponible`, para que el cliente repita la subida entera; antes respondía 500
 y la factura se quedaba en `received` con su `storage_key` y sin trabajo. Con
 `DS_QUEUE_INLINE=true` no hay cola y nada cambia.
+Las llamadas al almacén y el encolado (o el trabajo inline) son síncronos y la
+API los ejecuta en el pool de hilos de Starlette: una subida que espere a un
+almacén lento, hasta los tiempos de `DS_S3_*`, no detiene el bucle de eventos
+ni las demás peticiones.

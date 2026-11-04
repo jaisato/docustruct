@@ -12,6 +12,7 @@ Modos de funcionamiento:
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -20,18 +21,24 @@ import httpx
 
 API_URL = os.environ.get("DS_API_URL", "").rstrip("/")
 DIR_EJEMPLOS = Path(__file__).parent / "ejemplos"
+#: Gradio atiende cada evento en un hilo y PDFium no admite llamadas simultáneas
+#: desde varios hilos (ni sobre documentos distintos): el render va en serie, como
+#: en ``docustruct.preprocess.pdf``, que el Space no importa.
+_CANDADO_PDFIUM = threading.Lock()
 
 
 def _render_pdf(ruta: Path):
     import pypdfium2 as pdfium
 
-    documento = pdfium.PdfDocument(str(ruta))
-    try:
-        imagen = documento[0].render(scale=2.0).to_pil().convert("RGB")
-        imagen.thumbnail((1280, 1280))
-        return imagen
-    finally:
-        documento.close()
+    with _CANDADO_PDFIUM:
+        documento = pdfium.PdfDocument(str(ruta))
+        try:
+            # convert("RGB") copia el bitmap: fuera del candado ya no se toca PDFium.
+            imagen = documento[0].render(scale=2.0).to_pil().convert("RGB")
+        finally:
+            documento.close()
+    imagen.thumbnail((1280, 1280))
+    return imagen
 
 
 def listar_ejemplos() -> list[str]:

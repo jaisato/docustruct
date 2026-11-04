@@ -60,14 +60,22 @@ def encolar_procesamiento(invoice_id: str) -> str:
         raise ColaNoDisponible(
             f"Cola de procesamiento no disponible ({type(excepcion).__name__})"
         ) from excepcion
-    cola = Queue(ajustes.queue_name, connection=conexion)
+    cola = Queue(ajustes.queue_name, connection=conexion)  # sin E/S: solo calcula claves
     try:
         trabajo = cola.enqueue(
             "docustruct.intake.jobs.procesar_factura", invoice_id, job_timeout=600
         )
     except (ErrorConexionRedis, TiempoAgotadoRedis) as excepcion:
         # Con la conexión ya abierta, el fallo puede llegar después de que Redis
-        # ejecutara el enqueue: no se sabe si el trabajo existe.
+        # ejecutara el enqueue: no se sabe si el trabajo existe. En RQ 3, enqueue
+        # hace primero un SADD del nombre de la cola (registro de colas, no el
+        # trabajo) y lee INFO para la versión del servidor, y solo después guarda el
+        # trabajo y lo empuja a la lista en un único MULTI/EXEC: un fallo en esas
+        # dos primeras llamadas es en realidad anterior a la entrega, pero no se
+        # distingue desde fuera y se trata igual, del lado conservador (la factura
+        # se conserva). Lo que no ocurre nunca es lo contrario: nada posterior a la
+        # entrega llega como ColaNoDisponible, porque antes del enqueue solo hay el
+        # PING y la construcción de la cola.
         raise TrabajoSinConfirmar(
             f"La cola no ha confirmado el trabajo ({type(excepcion).__name__})"
         ) from excepcion

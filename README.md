@@ -544,4 +544,6 @@ hay que volver a subirla. Con `DS_QUEUE_INLINE=true` no hay cola y nada cambia.
 Las llamadas al almacén y el encolado (o el trabajo inline) son síncronos y la
 API los ejecuta en el pool de hilos de Starlette: una subida que espere a un
 almacén lento, hasta los tiempos de `DS_S3_*`, no detiene el bucle de eventos
-ni las demás peticiones.
+ni las demás peticiones. Como con la cola inline dos subidas pueden procesarse
+a la vez en hilos distintos, y PDFium no admite llamadas simultáneas desde
+varios hilos, `pdf_a_imagenes` las serializa con un candado único del proceso.

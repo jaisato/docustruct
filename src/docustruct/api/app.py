@@ -34,7 +34,9 @@ cuanto lo recibido supera el límite de la ruta (cuerpos ``chunked`` incluidos);
 o el trabajo entero con ``DS_QUEUE_INLINE``) son síncronos y van al pool de hilos
 de Starlette, el mismo en el que corren los manejadores ``def``: una subida que
 espere a un almacén lento (hasta los tiempos de ``DS_S3_*``) no detiene el bucle
-de eventos ni las demás peticiones.
+de eventos ni las demás peticiones. Con la cola inline, dos subidas pueden así
+procesarse a la vez en hilos distintos: PDFium, que no admite llamadas
+simultáneas desde varios hilos, va bajo un candado en ``preprocess.pdf``.
 """
 
 import csv

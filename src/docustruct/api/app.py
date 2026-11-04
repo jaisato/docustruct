@@ -6,7 +6,9 @@ Endpoints:
   El tipo se detecta por el contenido (PDF, PNG, JPEG, WebP o TIFF) y el
   tamaño está limitado por ``DS_MAX_UPLOAD_MB``. El original se guarda antes
   que la fila de la factura: si el almacén no está disponible responde 503 y no
-  queda factura ni trabajo encolado.
+  queda factura ni trabajo encolado. Si la que no está disponible es la cola de
+  trabajos (Redis), también responde 503 y deshace la subida (fila y original):
+  nadie procesaría una factura guardada sin trabajo.
 * ``GET /invoices``: lista con filtro por estado y paginación.
 * ``GET /invoices/{id}``: estado + última extracción (factura, validación, confianza).
 * ``GET /invoices/{id}/file``: bytes del documento original como adjunto (para
@@ -336,20 +338,20 @@ def _ultima_extraccion(factura_db: models.Invoice) -> models.Extraction | None:
     return factura_db.extractions[-1] if factura_db.extractions else None
 
 
-def _descartar_original(factura_db: models.Invoice) -> None:
-    """Borra el original de una factura cuya fila no se ha guardado (mejor esfuerzo).
+def _descartar_original(invoice_id: str, storage_key: str | None) -> None:
+    """Borra el original de una factura que se ha quedado sin fila (mejor esfuerzo).
 
     Un fallo al borrar solo se registra: el que se responde es el de la base de
-    datos, y el objeto huérfano se localiza por el id de la factura, que es el
-    prefijo de su clave.
+    datos o el de la cola, y el objeto huérfano se localiza por el id de la
+    factura, que es el prefijo de su clave.
     """
-    if not factura_db.storage_key:
+    if not storage_key:
         return
     try:
-        storage.borrar_original(factura_db.storage_key)
+        storage.borrar_original(storage_key)
     except Exception as exc:  # noqa: BLE001 - no debe tapar el fallo original
         logger.warning(
-            "No se ha podido borrar el original huérfano de la factura %s: %s", factura_db.id, exc
+            "No se ha podido borrar el original huérfano de la factura %s: %s", invoice_id, exc
         )
 
 
@@ -539,10 +541,26 @@ def create_app() -> FastAPI:
         except Exception:
             # Sin fila, el original sería un huérfano en el almacén (con el documento
             # dentro): se borra, sin tapar el fallo de la base de datos (500).
-            _descartar_original(factura_db)
+            _descartar_original(factura_db.id, factura_db.storage_key)
             raise
 
-        trabajo = cola.encolar_procesamiento(factura_db.id)
+        try:
+            trabajo = cola.encolar_procesamiento(factura_db.id)
+        except cola.ColaNoDisponible as exc:
+            # La fila ya está confirmada, pero sin trabajo nadie la procesaría nunca
+            # (no hay reencolado): se deshace la subida entera, primero la fila y
+            # después el original (mejor esfuerzo), y se responde 503 como con el
+            # almacén caído. Si la fila no se puede borrar, ese fallo es el que se
+            # propaga (500): la factura se habría quedado guardada. El log identifica
+            # la factura por su id, no por la clave (lleva el nombre del fichero).
+            logger.error(
+                "No se puede encolar el procesamiento de la factura %s: %s", factura_db.id, exc
+            )
+            invoice_id, storage_key = factura_db.id, factura_db.storage_key
+            sesion.delete(factura_db)
+            sesion.commit()
+            _descartar_original(invoice_id, storage_key)
+            raise HTTPException(503, "Cola de procesamiento no disponible") from exc
         sesion.refresh(factura_db)
         return {**_resumen(factura_db), "job": trabajo}
 

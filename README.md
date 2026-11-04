@@ -527,3 +527,10 @@ después de subir el original, la API lo borra del almacén antes de responder
 tiempo de espera agotado en el último reintento), el almacén puede haberlo
 guardado: la API intenta borrar la clave antes de responder 503, para no dejar
 originales huérfanos que cada reintento del cliente multiplicaría.
+Si lo que no está disponible al encolar es la cola de trabajos (Redis caído o
+cargando el dataset, credenciales rechazadas, tiempo de espera agotado), la fila
+ya está confirmada pero nadie la procesaría (no hay reencolado): la API la
+borra, borra el original (mejor esfuerzo) y responde 503 `Cola de procesamiento
+no disponible`, para que el cliente repita la subida entera; antes respondía 500
+y la factura se quedaba en `received` con su `storage_key` y sin trabajo. Con
+`DS_QUEUE_INLINE=true` no hay cola y nada cambia.

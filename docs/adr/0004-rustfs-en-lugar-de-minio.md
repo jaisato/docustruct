@@ -76,3 +76,18 @@ Los nombres de la configuración se conservan:
 - Hecho después: `s3` es el valor neutral del backend (el que fija el
   compose) y `minio` queda como alias obsoleto, que se normaliza a `s3` con un
   aviso en el log, así que un `.env` anterior sigue valiendo.
+- Hecho después: el backend `s3` sirve también para AWS S3 u otro almacén
+  externo, y allí los permisos deciden qué responde la API. La aplicación
+  hace `HeadBucket` antes de cada subida, `PutObject`, `GetObject` y
+  `DeleteObject` (limpieza de un original huérfano si la base de datos falla
+  tras subir), y `CreateBucket` solo si el bucket no existe. En AWS el usuario
+  del bucket necesita `s3:ListBucket` sobre el bucket y `s3:GetObject`,
+  `s3:PutObject` y `s3:DeleteObject` sobre sus objetos; `s3:CreateBucket`
+  solo si la aplicación debe crear el bucket. Sin `s3:ListBucket`, AWS
+  responde 403 `AccessDenied` a `HeadBucket` (ninguna subida pasa) y al
+  `GetObject` de un objeto que no existe, y `GET /invoices/{id}/file` da 503
+  (almacén no disponible) donde debería dar 404 (original que falta): la API
+  no puede distinguirlo de unas credenciales sin acceso y no añade una
+  petición más por lectura para averiguarlo. El RustFS del compose usa sus
+  credenciales raíz, con todos los permisos, y responde `NoSuchKey`. La
+  política mínima está en el README (Configuración > Almacén S3 externo).

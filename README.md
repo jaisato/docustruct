@@ -204,6 +204,47 @@ S3 antes de quitar ese contenedor y súbelo después a RustFS; si eran datos de
 desarrollo, borra el volumen antiguo a mano cuando quieras:
 `docker volume rm docustruct_miniodata`.
 
+**Almacén S3 externo (AWS S3 u otro compatible).** El backend `s3` vale para
+cualquier almacén compatible: `DS_S3_ENDPOINT` (en AWS, el de la región, p. ej.
+`https://s3.eu-south-2.amazonaws.com`), `DS_S3_BUCKET` y las credenciales. La
+aplicación hace `HeadBucket` antes de cada subida (y `CreateBucket` si responde
+404), `PutObject`, `GetObject` y, si la base de datos falla justo después de
+subir, `DeleteObject` del original huérfano. En AWS el usuario del bucket
+necesita como mínimo esta política. `s3:ListBucket` no es opcional: sin él
+`HeadBucket` responde 403 y ninguna subida pasa, y el `GetObject` de un objeto
+que no existe llega también como 403 `AccessDenied` en lugar de 404
+`NoSuchKey`, así que `GET /invoices/{id}/file` respondería 503 (almacén no
+disponible) en vez de 404 (original que falta). `s3:CreateBucket` solo hace
+falta si la aplicación debe crear el bucket; lo normal es crearlo antes y no
+darle ese permiso.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Bucket",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::docustruct"
+    },
+    {
+      "Sid": "Objetos",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::docustruct/*"
+    }
+  ]
+}
+```
+
+El RustFS del compose se usa con sus credenciales raíz, que tienen todos los
+permisos, así que allí un objeto que falta llega siempre como `NoSuchKey` y la
+API responde 404; la distinción solo se pierde con una política restringida
+como la de AWS. La API no lo comprueba en cada lectura (sería una petición más
+al almacén por cada original servido): si con AWS ves 503 donde esperabas 404,
+revisa primero `s3:ListBucket`.
+
 **Autenticación de la API.** Todos los endpoints salvo `/health` exigen
 `Authorization: Bearer <DS_API_TOKEN>` y responden 401 si falta o no coincide
 (comparación en tiempo constante). La comprobación la hace un middleware ASGI
@@ -459,6 +500,9 @@ Si el original no está en el almacén (fichero borrado del disco u objeto que
 falta en S3: `NoSuchKey` o 404), responde 404. Si lo que falla es el almacén
 (credenciales, bucket inexistente, conexión, permisos o E/S del disco), responde
 503 `Almacén de originales no disponible`: el original puede seguir existiendo.
+En AWS S3 la distinción exige `s3:ListBucket` (sin él, un objeto que falta llega
+como 403 `AccessDenied` y da 503): ver «Almacén S3 externo» en
+[Configuración](#configuración).
 En los dos casos el log identifica la factura por su id, sin la clave del objeto
 (lleva el nombre del fichero), el endpoint ni las credenciales. Con el backend
 S3 el cliente espera `DS_S3_CONNECT_TIMEOUT_SECONDS` por conexión y

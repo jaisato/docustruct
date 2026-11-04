@@ -63,8 +63,12 @@ class ClienteS3Falso:
         self.fallo_creacion: Exception | None = None
         self.fallo_put: Exception | None = None
         self.fallo_borrado: Exception | None = None
-        #: Veces que se ha intentado crear el bucket.
+        #: Excepción que lanza ``put_object`` después de guardar el objeto: el servidor
+        #: lo tiene, pero la respuesta se perdió o se agotó la espera (fallo ambiguo).
+        self.fallo_put_tras_guardar: Exception | None = None
+        #: Veces que se ha intentado crear el bucket y claves que se ha intentado borrar.
         self.creaciones = 0
+        self.intentos_de_borrado: list[str] = []
 
     def head_bucket(self, Bucket: str) -> dict:
         if self.fallo_head is not None:
@@ -84,6 +88,8 @@ class ClienteS3Falso:
         if self.fallo_put is not None:
             raise self.fallo_put
         self.objetos[(Bucket, Key)] = Body
+        if self.fallo_put_tras_guardar is not None:
+            raise self.fallo_put_tras_guardar
         return {}
 
     def get_object(self, Bucket: str, Key: str) -> dict:
@@ -96,6 +102,7 @@ class ClienteS3Falso:
         return {"Body": io.BytesIO(self.objetos[(Bucket, Key)])}
 
     def delete_object(self, Bucket: str, Key: str) -> dict:
+        self.intentos_de_borrado.append(Key)
         if self.fallo_borrado is not None:
             raise self.fallo_borrado
         self.objetos.pop((Bucket, Key), None)  # 204 también si la clave no existe

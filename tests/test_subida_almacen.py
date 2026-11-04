@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import EndpointConnectionError
+from botocore.exceptions import EndpointConnectionError, ReadTimeoutError
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 from sqlalchemy.exc import OperationalError
@@ -271,6 +271,48 @@ def test_s3_subida_rechazada_da_503_sin_factura(s3, cliente, paso, fallo):
     assert respuesta.json() == DETALLE_503
     assert _facturas() == []
     assert not s3.objetos
+
+
+def test_s3_subida_ambigua_borra_el_objeto_y_da_503(s3, cliente, encolados):
+    """El servidor guardó el objeto pero la respuesta no llegó: sin fila sería un huérfano."""
+    s3.fallo_put_tras_guardar = ReadTimeoutError(endpoint_url=URL_CON_CLAVE)
+    respuesta = _subir(cliente)
+    assert respuesta.status_code == 503
+    assert respuesta.json() == DETALLE_503
+    assert _facturas() == []
+    assert encolados == []
+    assert not s3.objetos  # la clave se ha borrado antes de responder
+    assert len(s3.intentos_de_borrado) == 1
+    assert s3.intentos_de_borrado[0].endswith(f"/{NOMBRE}")
+
+
+@pytest.mark.parametrize(
+    "paso",
+    ["fallo_head", "fallo_creacion"],
+    ids=["bucket-inalcanzable", "crear-bucket-sin-conexion"],
+)
+def test_s3_no_intenta_borrar_si_falla_antes_de_subir(s3, cliente, paso):
+    """Antes de put_object no se ha enviado nada: otra ronda de reintentos sería para nada."""
+    setattr(s3, paso, EndpointConnectionError(endpoint_url=URL_CON_CLAVE))
+    assert _subir(cliente).status_code == 503
+    assert s3.intentos_de_borrado == []
+
+
+def test_s3_si_el_objeto_de_la_subida_fallida_no_se_puede_borrar_avisa(s3, cliente, caplog):
+    s3.fallo_put_tras_guardar = ReadTimeoutError(endpoint_url=URL_CON_CLAVE)
+    s3.fallo_borrado = EndpointConnectionError(endpoint_url=URL_CON_CLAVE)
+    with caplog.at_level(logging.WARNING, logger="docustruct.intake.storage"):
+        respuesta = _subir(cliente)
+    assert respuesta.status_code == 503  # el fallo que se responde es el de la subida
+    assert _facturas() == []
+    assert len(s3.objetos) == 1  # el huérfano sigue ahí y el log dice de qué factura
+    avisos = [r for r in caplog.records if r.name == "docustruct.intake.storage"]
+    assert [r.levelname for r in avisos] == ["WARNING"]
+    mensaje = avisos[0].getMessage()
+    assert "No se ha podido borrar el original de la subida fallida de la factura" in mensaje
+    assert mensaje.endswith("EndpointConnectionError")
+    assert "Ana" not in caplog.text
+    assert "rustfs" not in caplog.text
 
 
 def test_guardar_original_local_sin_permiso_es_almacen_no_disponible(tmp_path, monkeypatch):

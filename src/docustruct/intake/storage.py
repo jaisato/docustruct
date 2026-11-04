@@ -99,22 +99,24 @@ def _error_s3(excepcion: Exception) -> tuple[str, int | None]:
     return codigo, estado
 
 
-def _almacen_no_disponible(excepcion: Exception) -> AlmacenNoDisponible:
-    """``AlmacenNoDisponible`` a partir de una excepción de botocore.
+def _detalle_botocore(excepcion: Exception) -> str:
+    """Qué falló, sin datos sensibles: código de S3 y estado HTTP o, sin respuesta, la clase.
 
-    Con respuesta del servidor cita el código de S3 y el estado HTTP; sin ella
-    (conexión, tiempo de espera, cuerpo cortado) solo la clase, porque el mensaje
-    de botocore lleva la URL con el bucket y la clave del objeto.
+    El mensaje de botocore de un fallo de conexión, tiempo de espera o cuerpo
+    cortado lleva la URL con el bucket y la clave del objeto: no se cita.
     """
     from botocore.exceptions import ClientError  # noqa: PLC0415 - llega con boto3
 
     if isinstance(excepcion, ClientError):
         codigo, estado = _error_s3(excepcion)
-        return AlmacenNoDisponible(
-            f"Almacén de originales no disponible (S3: {codigo}, HTTP {estado})"
-        )
+        return f"S3: {codigo}, HTTP {estado}"
+    return type(excepcion).__name__
+
+
+def _almacen_no_disponible(excepcion: Exception) -> AlmacenNoDisponible:
+    """``AlmacenNoDisponible`` a partir de una excepción de botocore."""
     return AlmacenNoDisponible(
-        f"Almacén de originales no disponible ({type(excepcion).__name__})"
+        f"Almacén de originales no disponible ({_detalle_botocore(excepcion)})"
     )
 
 
@@ -129,7 +131,7 @@ def _almacen_local_no_disponible(excepcion: OSError) -> AlmacenNoDisponible:
 _BUCKET_YA_EXISTE = frozenset({"BucketAlreadyOwnedByYou", "BucketAlreadyExists"})
 
 
-def _guardar_s3(ajustes: Ajustes, clave: str, datos: bytes) -> None:
+def _guardar_s3(ajustes: Ajustes, invoice_id: str, clave: str, datos: bytes) -> None:
     """Sube el objeto, creando el bucket si falta, y traduce los errores de botocore."""
     cliente = _cliente_s3(ajustes)
     from botocore.exceptions import BotoCoreError, ClientError  # noqa: PLC0415 - llega con boto3
@@ -150,9 +152,33 @@ def _guardar_s3(ajustes: Ajustes, clave: str, datos: bytes) -> None:
             except ClientError as excepcion_creacion:
                 if _error_s3(excepcion_creacion)[0] not in _BUCKET_YA_EXISTE:
                     raise
-        cliente.put_object(Bucket=ajustes.s3_bucket, Key=clave, Body=datos)
+        try:
+            cliente.put_object(Bucket=ajustes.s3_bucket, Key=clave, Body=datos)
+        except (ClientError, BotoCoreError):
+            # Fallo ambiguo: el almacén puede haber guardado el objeto aunque la
+            # respuesta se perdiera o se agotara la espera en el último reintento.
+            # Sin fila que lo referencie sería un huérfano, y cada reintento del
+            # cliente dejaría otro con un id nuevo: se borra la clave (mejor
+            # esfuerzo) y se relanza el fallo original. Solo aquí: si falló antes
+            # (bucket, conexión) no se ha enviado nada que borrar.
+            _descartar_objeto(cliente, ajustes.s3_bucket, clave, invoice_id)
+            raise
     except (ClientError, BotoCoreError) as excepcion:
         raise _almacen_no_disponible(excepcion) from excepcion
+
+
+def _descartar_objeto(cliente, bucket: str, clave: str, invoice_id: str) -> None:
+    """Borra la clave de una subida fallida (mejor esfuerzo); si no se puede, avisa."""
+    from botocore.exceptions import BotoCoreError, ClientError  # noqa: PLC0415 - llega con boto3
+
+    try:
+        cliente.delete_object(Bucket=bucket, Key=clave)
+    except (ClientError, BotoCoreError) as excepcion:
+        logger.warning(
+            "No se ha podido borrar el original de la subida fallida de la factura %s: %s",
+            invoice_id,
+            _detalle_botocore(excepcion),
+        )
 
 
 def guardar_original(invoice_id: str, filename: str, datos: bytes) -> str:
@@ -168,7 +194,7 @@ def guardar_original(invoice_id: str, filename: str, datos: bytes) -> str:
         raise ValueError("Identificador de factura no válido")
     clave = f"{invoice_id}/{normalizar_nombre(filename)}"
     if ajustes.storage_backend == "s3":
-        _guardar_s3(ajustes, clave, datos)
+        _guardar_s3(ajustes, invoice_id, clave, datos)
     else:
         _guardar_local(ajustes, invoice_id, clave, datos)
     return clave

@@ -523,4 +523,7 @@ mismo detalle y no queda factura, ni objeto, ni trabajo encolado (antes
 respondía 500 y dejaba una factura en `received` sin `storage_key`), así que
 toda factura guardada tiene `storage_key`. Si lo que falla es la base de datos
 después de subir el original, la API lo borra del almacén antes de responder
-500.
+500. Si la subida a S3 falla después de enviar el objeto (respuesta perdida o
+tiempo de espera agotado en el último reintento), el almacén puede haberlo
+guardado: la API intenta borrar la clave antes de responder 503, para no dejar
+originales huérfanos que cada reintento del cliente multiplicaría.

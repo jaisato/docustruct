@@ -7,9 +7,9 @@ Todos los ajustes se leen de variables de entorno con prefijo ``DS_``
 import logging
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,14 @@ class Ajustes(BaseSettings):
     s3_bucket: str = "docustruct"
     s3_access_key: str = "minioadmin"
     s3_secret_key: str = "minioadmin"
+    #: Tiempos de espera del cliente S3, en segundos, e intentos en total (el
+    #: primero incluido) antes de dar el almacén por caído: acotan cuánto tarda el
+    #: 503. Con los valores por defecto, un endpoint que no responde falla en
+    #: 3 × 3 s más la espera entre reintentos (menos de 3 s), no en minutos como
+    #: con los de boto3 (60 s por conexión y por lectura, hasta cinco intentos).
+    s3_connect_timeout_seconds: Annotated[float, Field(gt=0)] = 3.0
+    s3_read_timeout_seconds: Annotated[float, Field(gt=0)] = 10.0
+    s3_max_attempts: Annotated[int, Field(ge=1)] = 3
 
     # --- Backend VLM (API OpenAI-compatible) ----------------------------
     #: Ollama por defecto; apunta a vLLM cambiando la URL y activando

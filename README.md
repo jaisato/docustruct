@@ -168,6 +168,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_MAX_UPLOAD_MB` | `20` | Tamaño máximo de cada documento subido (413 si se supera) |
 | `DS_REDIS_URL` / `DS_QUEUE_INLINE` | `redis://localhost:6380/0` / `false` | Cola RQ o ejecución inline |
 | `DS_STORAGE_BACKEND` | `local` (`s3` en compose) | `local` o `s3`: cualquier almacén compatible con S3, como el RustFS de compose (extra `[s3]`). `minio`, el valor anterior, sigue valiendo como alias de `s3`, pero está obsoleto y avisa en el log |
+| `DS_S3_CONNECT_TIMEOUT_SECONDS` / `DS_S3_READ_TIMEOUT_SECONDS` / `DS_S3_MAX_ATTEMPTS` | `3` / `10` / `3` | Tiempos de espera del cliente S3 (segundos) e intentos en total, el primero incluido: acotan cuánto tarda el 503 con el almacén caído (por defecto, 9 s más la espera entre reintentos, < 3 s, si el endpoint no responde) |
 | `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
@@ -459,4 +460,10 @@ falta en S3: `NoSuchKey` o 404), responde 404. Si lo que falla es el almacén
 (credenciales, bucket inexistente, conexión, permisos o E/S del disco), responde
 503 `Almacén de originales no disponible`: el original puede seguir existiendo.
 En los dos casos el log identifica la factura por su id, sin la clave del objeto
-(lleva el nombre del fichero), el endpoint ni las credenciales.
+(lleva el nombre del fichero), el endpoint ni las credenciales. Con el backend
+S3 el cliente espera `DS_S3_CONNECT_TIMEOUT_SECONDS` por conexión y
+`DS_S3_READ_TIMEOUT_SECONDS` por lectura y hace `DS_S3_MAX_ATTEMPTS` intentos en
+total (modo `standard` de botocore, con espera exponencial aleatoria entre
+intentos), así que el 503 llega en segundos: con los valores por defecto, en
+menos de 12 s si el endpoint no responde y en menos de 3 s si rechaza la
+conexión, frente a los minutos de los valores por defecto de boto3.

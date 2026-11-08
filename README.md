@@ -541,6 +541,13 @@ factura en `failed` con el motivo en `error` (solo si sigue en `received`: si un
 worker ya la ha tomado no le pisa el estado, y si el trabajo llega después el
 propio job la saca de `failed`) y responde el mismo 503; si no cambia de estado,
 hay que volver a subirla. Con `DS_QUEUE_INLINE=true` no hay cola y nada cambia.
+El worker del compose arranca con `--worker-class
+docustruct.intake.worker.WorkerDocuStruct`: si el proceso que ejecuta un job
+muere sin terminarlo (memoria agotada con un PDF enorme, SIGKILL al agotar el
+tiempo del job en código nativo), RQ lo mueve a fallidos sin ejecutar nada del
+job, y la factura se quedaba en `processing` para siempre; ese worker la deja
+en `failed` con el motivo y avisa al webhook. Un `rq worker` lanzado a mano
+debe usar la misma clase.
 Las llamadas al almacén y el encolado (o el trabajo inline) son síncronos y la
 API los ejecuta en el pool de hilos de Starlette: una subida que espere a un
 almacén lento, hasta los tiempos de `DS_S3_*`, no detiene el bucle de eventos

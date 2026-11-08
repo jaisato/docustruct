@@ -86,7 +86,9 @@ services:
     build: .
     restart: unless-stopped
     # rq lee la URL de RQ_REDIS_URL: así la contraseña no va en la línea de comandos.
-    command: rq worker docustruct
+    # WorkerDocuStruct marca la factura como fallida si el proceso del job muere
+    # (OOM, SIGKILL): sin él se quedaba en "processing" para siempre.
+    command: rq worker --worker-class docustruct.intake.worker.WorkerDocuStruct docustruct
     environment:
       <<: *env-comun
       RQ_REDIS_URL: *redis-url

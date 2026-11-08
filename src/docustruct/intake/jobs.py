@@ -35,6 +35,37 @@ def error_para_guardar(excepcion: Exception) -> str:
     return str(excepcion)[:2000]
 
 
+#: Ruta del job que encola ``queue.encolar_procesamiento`` (la que guarda RQ).
+NOMBRE_JOB = "docustruct.intake.jobs.procesar_factura"
+MOTIVO_PROCESO_TERMINADO = (
+    "El proceso que extraía la factura terminó de forma inesperada "
+    "(memoria agotada o tiempo máximo del job); reintenta la subida"
+)
+
+
+def marcar_interrumpida(invoice_id: str, motivo: str = MOTIVO_PROCESO_TERMINADO) -> bool:
+    """Deja en ``failed`` una factura cuyo job murió sin pasar por su ``except``.
+
+    Si el proceso de RQ que ejecuta el job (work horse) muere (OOM con un PDF
+    enorme, SIGKILL al agotar el tiempo del job estando en código nativo), el
+    ``except`` de ``procesar_factura`` no llega a ejecutarse y la factura se
+    quedaba en ``processing`` para siempre. Solo actúa si sigue en ``received``
+    o ``processing``; notifica el webhook como cualquier otro fallo. Devuelve si
+    cambió el estado.
+    """
+    db_base.init_db()
+    with db_base.crear_sesion() as sesion:
+        factura_db = sesion.get(models.Invoice, invoice_id)
+        if factura_db is None or factura_db.status not in (models.RECEIVED, models.PROCESSING):
+            return False
+        factura_db.status = models.FAILED
+        factura_db.error = motivo
+        sesion.commit()
+    logger.error("Factura %s marcada como fallida: %s", invoice_id, motivo)
+    notificar_webhook({"invoice_id": invoice_id, "estado": models.FAILED, "error": motivo})
+    return True
+
+
 def procesar_factura(invoice_id: str) -> str:
     """Procesa la factura indicada y devuelve el estado final."""
     ajustes = get_settings()

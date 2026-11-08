@@ -8,17 +8,31 @@ notificar webhook.
 
 import logging
 
+import httpx
+
 from docustruct.config import get_settings
 from docustruct.db import base as db_base
 from docustruct.db import models
 from docustruct.extract import confidence
 from docustruct.extract.vlm import ClienteVLM  # nombre a nivel de módulo: parcheable en tests
 from docustruct.intake import storage
-from docustruct.intake.webhooks import notificar_webhook
+from docustruct.intake.webhooks import motivo_fallo_http, notificar_webhook
 from docustruct.preprocess import documento_a_imagenes, imagen_a_base64_png
 from docustruct.validate import rules
 
 logger = logging.getLogger(__name__)
+
+
+def error_para_guardar(excepcion: Exception) -> str:
+    """Motivo del fallo que se guarda en la factura (lo devuelve la API y el webhook).
+
+    Un fallo HTTP del VLM se resume en su estado o su clase: el mensaje de httpx
+    lleva la URL completa del backend (``DS_VLM_BASE_URL``, con su usuario y
+    contraseña si los incluye). El detalle completo queda en el log.
+    """
+    if isinstance(excepcion, httpx.HTTPError):
+        return f"Backend VLM no disponible ({motivo_fallo_http(excepcion)})"
+    return str(excepcion)[:2000]
 
 
 def procesar_factura(invoice_id: str) -> str:
@@ -83,7 +97,7 @@ def procesar_factura(invoice_id: str) -> str:
             # "processing" para siempre.
             sesion.rollback()
             factura_db.status = models.FAILED
-            factura_db.error = str(excepcion)[:2000]
+            factura_db.error = error_para_guardar(excepcion)
             sesion.commit()
             notificar_webhook(
                 {"invoice_id": factura_db.id, "estado": models.FAILED, "error": factura_db.error}

@@ -171,7 +171,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_S3_ENDPOINT` / `DS_S3_BUCKET` | `http://localhost:9002` / `docustruct` | Endpoint y bucket del almacén S3 (en compose, el servicio `rustfs`) |
 | `DS_S3_ACCESS_KEY` / `DS_S3_SECRET_KEY` | — | Credenciales del almacén S3, sin valor por defecto: con `DS_STORAGE_BACKEND=s3` son obligatorias y la aplicación no arranca sin ellas (una vacía cuenta como ausente). Compose las toma de `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` |
 | `DS_S3_CONNECT_TIMEOUT_SECONDS` / `DS_S3_READ_TIMEOUT_SECONDS` / `DS_S3_MAX_ATTEMPTS` | `3` / `10` / `3` | Tiempos de espera del cliente S3 (segundos) e intentos en total, el primero incluido: acotan cuánto tarda el 503 con el almacén caído (por defecto, 9 s más la espera entre reintentos, < 3 s, si el endpoint no responde) |
-| `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
+| `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura (si falla, el log solo nombra el esquema y el host: la URL puede llevar el token) |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
 `docker compose` exige además estas variables en `.env`, sin valor por

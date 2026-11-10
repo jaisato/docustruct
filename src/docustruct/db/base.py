@@ -34,6 +34,17 @@ def obtener_motor(url: str | None = None) -> Engine:
     return _motores[url]
 
 
+def cerrar_motores() -> None:
+    """Cierra las conexiones de los motores cacheados y los olvida.
+
+    Para un proceso del que después se hace ``fork`` (el padre del worker de RQ):
+    el hijo heredaría el pool con sus conexiones abiertas, que no se pueden
+    compartir entre procesos. El siguiente ``obtener_motor`` crea uno nuevo.
+    """
+    while _motores:
+        _motores.popitem()[1].dispose()
+
+
 def init_db(url: str | None = None) -> None:
     """Crea las tablas si no existen.
 

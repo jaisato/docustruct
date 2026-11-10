@@ -13,6 +13,7 @@ import logging
 
 from rq import Worker
 
+from docustruct.db import base as db_base
 from docustruct.intake import jobs
 
 logger = logging.getLogger(__name__)
@@ -29,3 +30,10 @@ class WorkerDocuStruct(Worker):
             jobs.marcar_interrumpida(str(job.args[0]))
         except Exception:  # noqa: BLE001 - el worker no debe caer por esto
             logger.exception("No se pudo marcar como fallida la factura del job %s", job.id)
+        finally:
+            # Esto corre en el proceso padre, del que RQ saca por fork cada work
+            # horse: el motor que abre marcar_interrumpida lo heredarían todos los
+            # jobs posteriores con su conexión abierta, y si esa conexión muere
+            # (PostgreSQL se reinicia) cada job falla al usarla, porque el padre no
+            # la renueva. Se cierra y se olvida: cada job abre la suya, como antes.
+            db_base.cerrar_motores()

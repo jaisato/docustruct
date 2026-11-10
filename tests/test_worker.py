@@ -74,6 +74,34 @@ def test_no_toca_facturas_ya_terminadas_ni_jobs_ajenos(monkeypatch):
     assert jobs.marcar_interrumpida("no-existe") is False
 
 
+def test_el_hook_no_deja_conexiones_abiertas_en_el_proceso_padre(monkeypatch):
+    """RQ saca cada work horse por fork del proceso que ejecuta el hook.
+
+    Un motor cacheado ahí lo heredaban todos los jobs posteriores con su conexión
+    abierta: al reiniciarse PostgreSQL, cada job fallaba al usarla (el padre nunca
+    la renovaba) y las facturas se quedaban en ``received``.
+    """
+    monkeypatch.setattr(jobs, "notificar_webhook", lambda carga: None)
+    invoice_id = _factura(models.PROCESSING)
+    job = SimpleNamespace(id="job-1", func_name=jobs.NOMBRE_JOB, args=(invoice_id,))
+
+    _worker().handle_work_horse_killed(job, retpid=123, ret_val=9, rusage=None)
+
+    assert db_base._motores == {}
+    assert _estado(invoice_id)[0] == models.FAILED
+
+
+def test_tampoco_las_deja_si_marcar_falla(monkeypatch):
+    def falla_con_el_motor_abierto(invoice_id):
+        db_base.init_db()
+        raise RuntimeError("BD caída a medias")
+
+    monkeypatch.setattr(jobs, "marcar_interrumpida", falla_con_el_motor_abierto)
+    job = SimpleNamespace(id="j", func_name=jobs.NOMBRE_JOB, args=("x",))
+    _worker().handle_work_horse_killed(job, 1, 9, None)
+    assert db_base._motores == {}
+
+
 def test_un_fallo_al_marcar_no_tumba_el_worker(monkeypatch):
     def bd_caida(invoice_id):
         raise RuntimeError("BD caída")

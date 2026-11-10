@@ -171,7 +171,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_S3_ENDPOINT` / `DS_S3_BUCKET` | `http://localhost:9002` / `docustruct` | Endpoint y bucket del almacén S3 (en compose, el servicio `rustfs`) |
 | `DS_S3_ACCESS_KEY` / `DS_S3_SECRET_KEY` | — | Credenciales del almacén S3, sin valor por defecto: con `DS_STORAGE_BACKEND=s3` son obligatorias y la aplicación no arranca sin ellas (una vacía cuenta como ausente). Compose las toma de `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` |
 | `DS_S3_CONNECT_TIMEOUT_SECONDS` / `DS_S3_READ_TIMEOUT_SECONDS` / `DS_S3_MAX_ATTEMPTS` | `3` / `10` / `3` | Tiempos de espera del cliente S3 (segundos) e intentos en total, el primero incluido: acotan cuánto tarda el 503 con el almacén caído (por defecto, 9 s más la espera entre reintentos, < 3 s, si el endpoint no responde) |
-| `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura |
+| `DS_WEBHOOK_URL` | — | POST con el resultado al terminar cada factura (si falla, el log solo nombra el esquema y el host: la URL puede llevar el token) |
 | `DS_MAX_LADO_IMAGEN` / `DS_MAX_PAGINAS_PDF` | `1280` / `5` | Preproceso |
 
 `docker compose` exige además estas variables en `.env`, sin valor por
@@ -541,6 +541,13 @@ factura en `failed` con el motivo en `error` (solo si sigue en `received`: si un
 worker ya la ha tomado no le pisa el estado, y si el trabajo llega después el
 propio job la saca de `failed`) y responde el mismo 503; si no cambia de estado,
 hay que volver a subirla. Con `DS_QUEUE_INLINE=true` no hay cola y nada cambia.
+El worker del compose arranca con `--worker-class
+docustruct.intake.worker.WorkerDocuStruct`: si el proceso que ejecuta un job
+muere sin terminarlo (memoria agotada con un PDF enorme, SIGKILL al agotar el
+tiempo del job en código nativo), RQ lo mueve a fallidos sin ejecutar nada del
+job, y la factura se quedaba en `processing` para siempre; ese worker la deja
+en `failed` con el motivo y avisa al webhook. Un `rq worker` lanzado a mano
+debe usar la misma clase.
 Las llamadas al almacén y el encolado (o el trabajo inline) son síncronos y la
 API los ejecuta en el pool de hilos de Starlette: una subida que espere a un
 almacén lento, hasta los tiempos de `DS_S3_*`, no detiene el bucle de eventos

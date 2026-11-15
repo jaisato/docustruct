@@ -8,10 +8,11 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-# Dos entornos: gradio (extra [ui]) exige pillow<13 y Pillow 13 corrige decenas de
-# CVE de decodificación de imágenes. La API y el worker, que abren los documentos
-# subidos, van en /opt/venv sin gradio (y por tanto con el Pillow más reciente);
-# la UI de revisión, que solo escucha en loopback, usa /opt/venv-ui.
+# Dos entornos: la API y el worker, que abren los documentos subidos, van en
+# /opt/venv sin gradio ni su árbol de dependencias; la UI de revisión usa
+# /opt/venv-ui. Los dos llevan Pillow 13 (pyproject exige pillow>=13 y, para el
+# extra [ui], gradio>=6.32, la primera que lo admite): la UI también decodifica
+# los documentos subidos, para mostrarlos.
 RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
  && /opt/venv/bin/pip install --no-cache-dir ".[s3,postgres]" \

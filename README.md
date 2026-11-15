@@ -310,9 +310,9 @@ con el token Bearer).
 (`docker compose up --build`) la construye con ese nombre a partir del
 `Dockerfile`; en el VPS no hay código fuente y `docker compose pull` descarga
 la que publicó `docker.yml`. Dentro hay dos entornos: `/opt/venv` (API y
-worker, sin gradio, con el Pillow más reciente) y `/opt/venv-ui` (UI de
-revisión, con gradio, que aún exige `pillow<13`); `python -m
-docustruct.review.app` salta solo al segundo. La imagen trae `DS_ENVIRONMENT=production`, así
+worker, sin gradio) y `/opt/venv-ui` (UI de revisión, con gradio), los dos con
+Pillow 13 (`pillow>=13` y, para la UI, `gradio>=6.32`, la primera que lo
+admite); `python -m docustruct.review.app` salta solo al segundo. La imagen trae `DS_ENVIRONMENT=production`, así
 que la API no arranca sin `DS_API_TOKEN`; para probarla en local sin token,
 pásale `dev`:
 `docker run --rm -p 127.0.0.1:8040:8040 -e DS_ENVIRONMENT=dev ghcr.io/jaisato/docustruct:latest`.

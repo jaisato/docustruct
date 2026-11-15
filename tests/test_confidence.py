@@ -47,3 +47,15 @@ def test_campo_ausente_puntua_menos(factura_valida):
     resultado = confidence.puntuar(factura_valida, informe, umbral=0.85)
     assert resultado.por_campo["fecha_vencimiento"].presente is False
     assert resultado.por_campo["fecha_vencimiento"].score < 1.0
+
+
+def test_sin_segunda_pasada_por_fallo_no_hay_auto_aprobacion(factura_valida):
+    """Con self-consistency activa y la segunda pasada fallida no hay acuerdo: se puntúa
+    como desacuerdo en todo, no como si self-consistency estuviera desactivada."""
+    informe = rules.evaluar(factura_valida)
+    resultado = confidence.puntuar(
+        factura_valida, informe, umbral=0.85, segunda_pasada_fallida=True
+    )
+    assert all(campo.acuerdo == 0.0 for campo in resultado.por_campo.values())
+    assert resultado.por_campo["total"].score < confidence.UMBRAL_CAMPO_CRITICO
+    assert resultado.decision == "review"

@@ -26,7 +26,10 @@ Score por campo **determinista y explicable** combinando:
 
 - presencia/completitud del campo,
 - resultado de las reglas (error → 0, warning → 0.5, limpio → 1),
-- acuerdo entre 2 pasadas cuando `DS_SELF_CONSISTENCY=true`.
+- acuerdo entre 2 pasadas cuando `DS_SELF_CONSISTENCY=true`. Si la segunda
+  pasada no da resultado (JSON que no valida tras los reintentos, backend que
+  corta), cuenta como desacuerdo en todos los campos: la primera extracción se
+  conserva y la factura va a revisión, en vez de quedar en `failed`.
 
 Pesos fijos documentados en `extract/confidence.py`; score global ponderado
 (total y NIF del emisor pesan 3×) y decisión `review` si: hay errores de

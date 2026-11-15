@@ -161,7 +161,7 @@ Variables de entorno con prefijo `DS_` (referencia completa en
 | `DS_VLM_MODEL` | `qwen2.5vl:3b` | Modelo multimodal |
 | `DS_VLM_USAR_JSON_SCHEMA` | `false` | Enviar `response_format: json_schema` (vLLM/Ollama modernos) |
 | `DS_VLM_MAX_REINTENTOS` | `2` | Reintentos con feedback del error de validación |
-| `DS_SELF_CONSISTENCY` | `false` | Segunda pasada y acuerdo como señal de confianza |
+| `DS_SELF_CONSISTENCY` | `false` | Segunda pasada y acuerdo como señal de confianza (si la segunda pasada falla, la factura no se pierde: va a revisión) |
 | `DS_UMBRAL_AUTO_APROBACION` | `0.85` | Score global mínimo para auto-aprobar |
 | `DS_TOLERANCIA_CENTIMOS` | `2` | Tolerancia del cuadre contable |
 | `DS_DATABASE_URL` | `sqlite:///./data/docustruct.db` | SQLAlchemy (PostgreSQL en compose) |

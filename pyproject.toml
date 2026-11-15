@@ -35,7 +35,8 @@ dependencies = [
 [project.optional-dependencies]
 # Desarrollo: tests + lint. respx mockea httpx (cliente VLM) sin red; boto3 (el
 # del extra [s3]) da a los tests del backend S3 las excepciones reales de botocore.
-dev = ["pytest>=9.0.3", "respx>=0.21", "ruff>=0.4.8", "boto3>=1.34"]
+# httpx2: starlette.testclient lo prefiere y, con solo httpx, avisa de que está obsoleto.
+dev = ["pytest>=9.0.3", "respx>=0.21", "ruff>=0.4.8", "boto3>=1.34", "httpx2>=2.12,<3.0"]
 # OCR de respaldo (import perezoso: solo se carga si se usa el fallback).
 ocr = ["pytesseract>=0.3.10"]
 # UI de revisión humana (Gradio). 6.32 es la primera que admite Pillow 13: con las

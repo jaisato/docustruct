@@ -85,10 +85,28 @@ def procesar_factura(invoice_id: str) -> str:
 
             cliente = ClienteVLM()
             resultado = cliente.extraer(imagenes_b64)
-            segunda = cliente.extraer(imagenes_b64).factura if ajustes.self_consistency else None
+            segunda, segunda_fallida = None, False
+            if ajustes.self_consistency:
+                try:
+                    segunda = cliente.extraer(imagenes_b64).factura
+                except Exception as excepcion:  # noqa: BLE001 - solo es una señal de confianza
+                    # La segunda pasada solo mide el acuerdo: si falla, la primera, ya
+                    # validada, no se pierde (antes la factura quedaba en failed y había
+                    # que volver a subirla). Sin acuerdo va a revisión (confidence.puntuar).
+                    logger.warning(
+                        "Segunda pasada fallida en la factura %s, queda para revisión: %s",
+                        invoice_id,
+                        error_para_guardar(excepcion),
+                    )
+                    segunda_fallida = True
 
             informe = rules.evaluar(resultado.factura)
-            conf = confidence.puntuar(resultado.factura, informe, segunda_pasada=segunda)
+            conf = confidence.puntuar(
+                resultado.factura,
+                informe,
+                segunda_pasada=segunda,
+                segunda_pasada_fallida=segunda_fallida,
+            )
 
             extraccion = models.Extraction(
                 invoice_id=factura_db.id,

@@ -275,7 +275,8 @@ def construir_demo():
 
 
 #: Entorno de la imagen Docker con gradio. El de la API (/opt/venv, el primero del
-#: PATH) no lo incluye porque gradio exige pillow<13 (ver Dockerfile).
+#: PATH) no lo incluye: la API y el worker no cargan su árbol de dependencias (ver
+#: Dockerfile).
 PYTHON_UI = Path("/opt/venv-ui/bin/python")
 
 

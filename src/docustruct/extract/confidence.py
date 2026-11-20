@@ -18,6 +18,11 @@ El score global es la media ponderada (los campos críticos pesan más) y la
 decisión es ``review`` si hay errores de reglas, si el global no llega al
 umbral (``DS_UMBRAL_AUTO_APROBACION``) o si algún campo crítico queda por
 debajo de 0.8.
+
+Si self-consistency está activa y la segunda pasada no da resultado (JSON que
+no valida tras los reintentos, backend que corta), no hay acuerdo que medir:
+cuenta como desacuerdo en todos los campos (``segunda_pasada_fallida``), así
+que los críticos quedan por debajo de 0.8 y la factura va a revisión.
 """
 
 from typing import Literal
@@ -112,8 +117,15 @@ def puntuar(
     informe: ValidationReport,
     segunda_pasada: FacturaExtraida | None = None,
     umbral: float | None = None,
+    *,
+    segunda_pasada_fallida: bool = False,
 ) -> ResultadoConfianza:
-    """Calcula la confianza por campo y decide auto-aprobación o revisión."""
+    """Calcula la confianza por campo y decide auto-aprobación o revisión.
+
+    ``segunda_pasada_fallida``: self-consistency activa sin segunda pasada. Se
+    puntúa con la fórmula de self-consistency y acuerdo 0, no con la de sin
+    self-consistency, que podría auto-aprobar sin el acuerdo que se pidió.
+    """
     if umbral is None:
         umbral = get_settings().umbral_auto_aprobacion
 
@@ -132,8 +144,9 @@ def puntuar(
                 reglas = 1.0
 
         acuerdo: float | None = None
-        if segunda_pasada is not None:
-            acuerdo = 1.0 if _iguales(campo, factura, segunda_pasada) else 0.0
+        if segunda_pasada is not None or segunda_pasada_fallida:
+            coincide = segunda_pasada is not None and _iguales(campo, factura, segunda_pasada)
+            acuerdo = 1.0 if coincide else 0.0
             score = 0.25 * presencia + 0.45 * reglas + 0.30 * acuerdo
         else:
             score = 0.35 * presencia + 0.65 * reglas

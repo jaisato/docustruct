@@ -128,3 +128,35 @@ def test_generar_cif_respeta_tipo_de_control():
         assert cif_digito[-1].isdigit() and nif.validar_cif(cif_digito)
     with pytest.raises(ValueError):
         nif.generar_cif(rng, organizacion="I")
+
+
+@pytest.mark.parametrize(
+    "impreso", ["ESB63272603", "ES B63272603", "es-b-63272603", "ES 12345678-Z", "ESX1234567L"]
+)
+def test_el_nif_iva_intracomunitario_espanol_se_queda_en_el_nif(impreso):
+    """Con el «ES» del NIF-IVA delante el NIF no validaba y la factura iba a revisión."""
+    from docustruct.schemas.factura import Parte
+
+    limpio = Parte(nombre="ACME SL", nif=impreso).nif
+    assert limpio == nif.normalizar(impreso)[2:]
+    assert nif.validar_nif(limpio)
+
+
+@pytest.mark.parametrize(
+    ("impreso", "queda"),
+    [("ESB63272604", "ESB63272604"), ("DE123456789", "DE123456789"), ("B63272603", "B63272603")],
+)
+def test_solo_se_quita_el_es_si_lo_que_sigue_es_un_nif_valido(impreso, queda):
+    from docustruct.schemas.factura import Parte
+
+    assert Parte(nombre="ACME SL", nif=impreso).nif == queda
+
+
+def test_una_factura_con_el_nif_iva_del_emisor_no_da_error_de_nif(factura_valida):
+    from docustruct.schemas.factura import FacturaExtraida
+    from docustruct.validate import rules
+
+    datos = factura_valida.model_dump(mode="json")
+    datos["emisor"]["nif"] = "ES" + factura_valida.emisor.nif
+    informe = rules.evaluar(FacturaExtraida.model_validate(datos))
+    assert not [e for e in informe.errores if e.campo == "emisor.nif"]

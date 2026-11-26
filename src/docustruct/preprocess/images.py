@@ -17,8 +17,14 @@ MAX_PIXELES_IMAGEN = 50_000_000
 
 
 def cargar_imagen(datos: bytes, max_lado: int | None = None) -> "Image.Image":
-    """Carga una imagen desde bytes, la convierte a RGB y acota su lado mayor."""
-    from PIL import Image  # import perezoso
+    """Carga una imagen desde bytes, la endereza, la convierte a RGB y acota su lado mayor.
+
+    La foto de una factura hecha con el móvil guarda los píxeles como los da el
+    sensor y el giro en la etiqueta EXIF ``Orientation``: un visor la muestra
+    derecha, pero ``convert`` no aplica el giro y el PNG que se envía al VLM (y que
+    ve el revisor en la UI) no lleva EXIF, así que llegaba tumbada o boca abajo.
+    """
+    from PIL import Image, ImageOps  # import perezoso
 
     max_lado = max_lado or get_settings().max_lado_imagen
     imagen = Image.open(io.BytesIO(datos))
@@ -27,6 +33,7 @@ def cargar_imagen(datos: bytes, max_lado: int | None = None) -> "Image.Image":
         raise ValueError(
             f"Imagen demasiado grande ({ancho}x{alto} px; máximo {MAX_PIXELES_IMAGEN} píxeles)"
         )
+    ImageOps.exif_transpose(imagen, in_place=True)
     imagen = imagen.convert("RGB")
     imagen.thumbnail((max_lado, max_lado), Image.Resampling.LANCZOS)
     return imagen

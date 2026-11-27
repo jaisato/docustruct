@@ -49,8 +49,11 @@ CAMPOS = (
 #: Peso de cada campo en el score global (1 si no aparece).
 PESOS = {"total": 3, "emisor.nif": 3, "numero_factura": 2, "fecha_emision": 2, "lineas": 2}
 
-#: Campos que fuerzan revisión si su score individual baja de este umbral.
-CAMPOS_CRITICOS = ("total", "emisor.nif", "numero_factura")
+#: Campos que fuerzan revisión si su score individual baja de este umbral. La fecha
+#: de emisión es obligatoria en toda factura (RD 1619/2012, art. 6 y 7) y la pide el
+#: libro registro: sin ella en la lista, una factura sin fecha (solo un warning) se
+#: quedaba en 0.92 de score global y se auto-aprobaba.
+CAMPOS_CRITICOS = ("total", "emisor.nif", "numero_factura", "fecha_emision")
 UMBRAL_CAMPO_CRITICO = 0.8
 
 

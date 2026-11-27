@@ -34,7 +34,7 @@ Score por campo **determinista y explicable** combinando:
 Pesos fijos documentados en `extract/confidence.py`; score global ponderado
 (total y NIF del emisor pesan 3×) y decisión `review` si: hay errores de
 reglas, el global no llega a `DS_UMBRAL_AUTO_APROBACION`, o un campo crítico
-baja de 0.8. Los logprobs quedan como extensión (`TODO(jairo)`) para backends
+(total, NIF del emisor, número y fecha de emisión) baja de 0.8. Los logprobs quedan como extensión (`TODO(jairo)`) para backends
 que los expongan.
 
 ## Consecuencias

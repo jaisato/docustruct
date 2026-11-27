@@ -22,6 +22,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from docustruct.validate.nif import validar_nif
+
 #: Versión semántica del esquema. Incrementar en cambios incompatibles.
 SCHEMA_VERSION = "1.0.0"
 
@@ -60,6 +62,13 @@ class Parte(BaseModel):
     def _limpiar_nif(cls, valor: Any) -> Any:
         if isinstance(valor, str):
             limpio = re.sub(r"[\s.\-]", "", valor).upper()
+            # Muchas facturas imprimen el NIF-IVA intracomunitario de la empresa
+            # española («NIF: ESB63272603») y el modelo lo copia tal cual: con el «ES»
+            # delante no validaba (E_NIF_*_INVALIDO) y la factura iba siempre a
+            # revisión. El NIF es lo que sigue al código de país, si valida; ningún NIF
+            # español empieza por «ES» (tras una E de CIF van dígitos).
+            if limpio.startswith("ES") and validar_nif(limpio[2:]):
+                limpio = limpio[2:]
             return limpio or None
         return valor
 

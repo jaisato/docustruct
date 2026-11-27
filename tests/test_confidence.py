@@ -1,6 +1,7 @@
 """Tests del score de confianza por campo y la decisión de auto-aprobación."""
 
 import copy
+from datetime import date
 from decimal import Decimal
 
 from docustruct.extract import confidence
@@ -58,4 +59,27 @@ def test_sin_segunda_pasada_por_fallo_no_hay_auto_aprobacion(factura_valida):
     )
     assert all(campo.acuerdo == 0.0 for campo in resultado.por_campo.values())
     assert resultado.por_campo["total"].score < confidence.UMBRAL_CAMPO_CRITICO
+    assert resultado.decision == "review"
+
+
+def test_sin_fecha_de_emision_no_se_auto_aprueba(factura_valida):
+    """Sin fecha solo hay un warning (W_SIN_FECHA_EMISION) y el score global se quedaba
+    en 0.916, por encima del umbral: la factura se auto-aprobaba sin la fecha, que es
+    obligatoria y la pide el libro registro."""
+    factura_valida.fecha_emision = None
+    factura_valida.fecha_vencimiento = None  # que no salte W_VENCIMIENTO_ANTERIOR
+    informe = rules.evaluar(factura_valida)
+    assert informe.ok
+    resultado = confidence.puntuar(factura_valida, informe, umbral=0.85)
+    assert resultado.global_score >= 0.85
+    assert resultado.por_campo["fecha_emision"].score < confidence.UMBRAL_CAMPO_CRITICO
+    assert resultado.decision == "review"
+
+
+def test_desacuerdo_en_la_fecha_de_emision_fuerza_revision(factura_valida):
+    informe = rules.evaluar(factura_valida)
+    segunda = copy.deepcopy(factura_valida)
+    segunda.fecha_emision = date(2020, 1, 1)
+    resultado = confidence.puntuar(factura_valida, informe, segunda_pasada=segunda, umbral=0.85)
+    assert resultado.por_campo["fecha_emision"].acuerdo == 0.0
     assert resultado.decision == "review"

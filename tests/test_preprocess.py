@@ -2,6 +2,8 @@
 
 import io
 
+import pytest
+
 from docustruct.preprocess import documento_a_imagenes, imagen_a_base64_png
 from docustruct.synth.render import factura_a_pdf
 
@@ -35,6 +37,42 @@ def test_formato_se_decide_por_contenido_no_por_extension():
     # Extensión engañosa o desconocida: el contenido manda.
     assert len(documento_a_imagenes(contenedor.getvalue(), "foto.pdf")) == 1
     assert len(documento_a_imagenes(contenedor.getvalue(), "scan.jfif")) == 1
+
+
+def _foto(formato: str, orientacion: int | None) -> bytes:
+    """Una «foto» de 400 x 200 con un punto negro arriba a la izquierda y, si se da,
+    la orientación EXIF con la que la guarda la cámara de un móvil."""
+    from PIL import Image
+
+    imagen = Image.new("RGB", (400, 200), "white")
+    imagen.paste((0, 0, 0), (0, 0, 20, 20))
+    exif = Image.Exif()
+    if orientacion:
+        exif[0x0112] = orientacion
+    contenedor = io.BytesIO()
+    imagen.save(contenedor, format=formato, exif=exif)
+    return contenedor.getvalue()
+
+
+@pytest.mark.parametrize("formato", ["JPEG", "PNG", "WEBP", "TIFF"])
+@pytest.mark.parametrize(
+    ("orientacion", "tamano", "esquina"),
+    # 6: tomada en vertical, se ve derecha girándola 90° a la derecha; 8, a la
+    # izquierda; 3, boca abajo. 1 o sin etiqueta: tal cual.
+    [
+        (6, (200, 400), (195, 4)),
+        (8, (200, 400), (4, 395)),
+        (3, (400, 200), (395, 195)),
+        (1, (400, 200), (4, 4)),
+        (None, (400, 200), (4, 4)),
+    ],
+)
+def test_la_foto_de_una_factura_llega_derecha(formato, orientacion, tamano, esquina):
+    """El PNG para el VLM no lleva EXIF: la foto de un móvil le llegaba tumbada."""
+    (imagen,) = documento_a_imagenes(_foto(formato, orientacion), "foto")
+    assert imagen.size == tamano
+    # El punto negro, donde se ve en un visor (JPEG y WebP mueven algo los valores)
+    assert max(imagen.getpixel(esquina)) < 100
 
 
 def test_contenido_no_soportado_da_error_claro():

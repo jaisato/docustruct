@@ -1,4 +1,9 @@
-gradio>=6.16
+# gradio la instala el Space con el sdk_version del README (6.32.0): 6.32 es la primera
+# que admite Pillow 13, que corrige los avisos de decodificación de imágenes de las 12.x
+# (el mismo suelo que el extra [ui] del paquete).
+# Pillow 13 exige Python >= 3.11 y el valor por defecto que documenta Hugging Face para
+# un Space es 3.10: por eso el README fija python_version, la 3.12 del paquete.
+gradio>=6.32
 httpx>=0.27
 pypdfium2>=4.30
-pillow>=12.3
+pillow>=13.0

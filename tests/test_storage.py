@@ -48,3 +48,39 @@ def test_roundtrip_preserves_normal_name(local_storage):
     key = storage.guardar_original("invoice", "factura española.pdf", b"original")
     assert key == "invoice/factura española.pdf"
     assert storage.leer_original(key) == b"original"
+
+
+@pytest.mark.parametrize(
+    ("filename", "esperado"),
+    [
+        ("a" * 300 + ".pdf", "a" * 251 + ".pdf"),
+        ("ñ" * 150 + ".pdf", "ñ" * 125 + ".pdf"),
+        ("é" * 200 + ".jpeg", "é" * 125 + ".jpeg"),
+        ("b" * 400, "b" * 255),
+    ],
+    ids=["ascii", "dos-bytes", "dos-bytes-extension-larga", "sin-extension"],
+)
+def test_un_nombre_largo_se_acorta_y_se_guarda(local_storage, filename, esperado):
+    """Más de 255 bytes daba ENAMETOOLONG al escribir y la subida respondía 503."""
+    key = storage.guardar_original("invoice", filename, b"document")
+    assert key == f"invoice/{esperado}"
+    assert len(esperado.encode("utf-8")) <= storage.MAX_BYTES_NOMBRE
+    assert storage.leer_original(key) == b"document"
+
+
+def test_un_nombre_que_cabe_no_se_toca():
+    nombre = "x" * 251 + ".pdf"
+    assert storage.normalizar_nombre(nombre) == nombre
+
+
+def test_acortar_no_parte_un_caracter_multibyte():
+    # 2 + 3 * 85 = 257 bytes: el corte a 251 de la raíz cae dentro de un «€».
+    nombre = "ab" + "€" * 85 + ".pdf"
+    acortado = storage.normalizar_nombre(nombre)
+    assert acortado == "ab" + "€" * 83 + ".pdf"
+    assert len(acortado.encode("utf-8")) <= storage.MAX_BYTES_NOMBRE
+
+
+def test_una_extension_desmesurada_se_acorta_con_el_resto():
+    acortado = storage.normalizar_nombre("factura." + "x" * 300)
+    assert acortado == ("factura." + "x" * 300)[:255]

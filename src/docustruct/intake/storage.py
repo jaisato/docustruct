@@ -75,12 +75,40 @@ def _cliente_s3(ajustes: Ajustes):
         ) from excepcion
 
 
+#: Bytes, en UTF-8, que puede ocupar el nombre guardado: el máximo de un nombre de
+#: fichero en ext4, XFS u overlayfs (el almacén local lo usa tal cual) y, como cada
+#: carácter ocupa al menos un byte, también cabe en los 255 caracteres de la columna
+#: ``invoices.filename``.
+MAX_BYTES_NOMBRE = 255
+#: Una «extensión» más larga que esto no es una extensión: se acorta con el resto.
+_MAX_BYTES_EXTENSION = 16
+
+
 def normalizar_nombre(filename: str) -> str:
-    """Descarta directorios enviados por clientes POSIX o Windows."""
+    """Descarta directorios enviados por clientes POSIX o Windows y acota la longitud.
+
+    Un nombre de más de ``MAX_BYTES_NOMBRE`` bytes (300 caracteres, o 150 con tilde)
+    hacía fallar la escritura del almacén local con ``ENAMETOOLONG``, que la subida
+    respondía como «Almacén de originales no disponible» (503) aunque el almacén
+    estuviera bien; con S3 y PostgreSQL, el que fallaba era el commit de la fila (500).
+    Se acorta por el final de la raíz y se conserva la extensión.
+    """
     nombre = Path(filename.replace("\\", "/")).name
     if nombre in {"", ".", ".."} or "\x00" in nombre:
         raise ValueError("Nombre de archivo no válido")
-    return nombre
+    return _acortar_nombre(nombre)
+
+
+def _acortar_nombre(nombre: str) -> str:
+    if len(nombre.encode("utf-8")) <= MAX_BYTES_NOMBRE:
+        return nombre
+    extension = Path(nombre).suffix
+    if len(extension.encode("utf-8")) > _MAX_BYTES_EXTENSION:
+        extension = ""
+    raiz = nombre[: len(nombre) - len(extension)].encode("utf-8")
+    # Cortar por bytes puede partir el último carácter: se descarta ese trozo.
+    raiz_acortada = raiz[: MAX_BYTES_NOMBRE - len(extension.encode("utf-8"))]
+    return raiz_acortada.decode("utf-8", errors="ignore") + extension
 
 
 def _ruta_local(directorio: Path, clave: str) -> Path:

@@ -301,6 +301,20 @@ def test_subida_normaliza_nombre(cliente_api, pdf_factura):
     assert original.content == pdf_factura
 
 
+def test_subida_con_nombre_largo_se_guarda_acortado(cliente_api, pdf_factura):
+    """Un nombre de más de 255 bytes no cabe en el disco: la subida respondía 503,
+    «Almacén de originales no disponible», con el almacén funcionando."""
+    nombre = "ñ" * 200 + ".pdf"
+    respuesta = cliente_api.post(
+        "/invoices", files={"file": (nombre, pdf_factura, "application/pdf")}
+    )
+    assert respuesta.status_code == 201, respuesta.text
+    guardado = respuesta.json()["filename"]
+    assert guardado.endswith(".pdf") and len(guardado.encode("utf-8")) <= 255
+    original = cliente_api.get(f"/invoices/{respuesta.json()['id']}/file")
+    assert original.content == pdf_factura
+
+
 @pytest.mark.parametrize("filename", [".", ".."])
 def test_subida_rechaza_nombre_invalido(cliente_api, filename):
     respuesta = cliente_api.post(
